@@ -3,6 +3,7 @@
 // Run: node server.js   •   Deploy server.js + public/ to Render/Railway/Fly/VPS for a public https:// link
 // that works on other devices / other WiFis. Data persists to data.json locally (resets on ephemeral hosts).
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -24,6 +25,10 @@ const groups = new Map();     // id -> {id,name,members:Set,history:[]}
 const dmHistory = new Map();  // "a|b" sorted lower -> []
 const friends = new Map();    // lower -> Set(lower)
 const pending = new Set();    // "fromLower|toLower"
+const ADMIN_USERS = new Set(['sho']); // owner accounts (case-insensitive) — mod powers live here, server-enforced
+const banned = new Set();     // lower usernames banned from logging in
+const timeouts = new Map();   // lower -> expiresAt ms (muted: cannot send messages)
+const isAdminLower = (lower) => ADMIN_USERS.has(lower);
 const DECORATIONS = ['none', 'gold', 'rainbow', 'fire', 'ice', 'sparkles', 'hearts', 'crown'];
 const BANNERS = ['none', 'galaxy', 'sunset', 'ocean', 'purple', 'forest', 'mono'];
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
@@ -61,6 +66,8 @@ function loadData() {
       friends.get(f[0]).add(f[1]); friends.get(f[1]).add(f[0]);
     }
     for (const p of d.pending || []) pending.add(p);
+    for (const b of d.banned || []) banned.add(String(b).toLowerCase());
+    for (const [u, exp] of Object.entries(d.timeouts || {})) if (+exp > Date.now()) timeouts.set(u.toLowerCase(), +exp);
     for (const s of d.servers || []) {
       msgSeq = Math.max(msgSeq, s._msgSeq || 0);
       const hist = new Map();
@@ -90,6 +97,7 @@ function scheduleSave() {
     try {
       const data = {
         profiles: [...profiles.values()], pending: [...pending],
+        banned: [...banned], timeouts: Object.fromEntries(timeouts),
         friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
         servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
         groups: [...groups.values()].map(g => ({ id: g.id, name: g.name, members: [...g.members], history: g.history })),
@@ -107,14 +115,31 @@ const clean = (s, max) => typeof s === 'string' ? [...s.trim()].slice(0, max).jo
 const validUsername = (s) => /^[A-Za-z0-9 _.-]{2,24}$/.test(s);
 const slug = (s) => clean(s, 32).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'channel';
 const dmKey = (a, b) => [a.toLowerCase(), b.toLowerCase()].sort().join('|');
-const newMsg = (from, text) => ({ id: 'm' + (++msgSeq), from, text: text.slice(0, 2000), ts: Date.now() });
+const newMsg = (from, text, image) => ({ id: 'm' + (++msgSeq), from, text: text.slice(0, 2000), ts: Date.now(), ...(image ? { image } : {}) });
+function validImage(img) {
+  if (typeof img !== 'string') return false;
+  if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/.test(img)) return img.length < 290000;
+  try {
+    const u = new URL(img);
+    if (u.protocol !== 'https:') return false;
+    const okHost = /(^|\.)giphy\.com$|(^|\.)tenor\.com$|(^|\.)wikimedia\.org$|(^|\.)discordapp\.net$/.test(u.hostname);
+    return okHost && /\.(gif|png|jpe?g|webp)$/i.test(u.pathname);
+  } catch { return false; }
+}
+function timedOutFor(lower) { const exp = timeouts.get(lower) || 0; if (exp && exp <= Date.now()) { timeouts.delete(lower); return 0; } return Math.max(0, exp - Date.now()); }
+function modsPayload() {
+  const tos = {};
+  for (const [l, exp] of timeouts) if (exp > Date.now()) tos[l] = { username: getProfile(l)?.username || l, expires: exp };
+  return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos };
+}
+function broadcastMods() { const p = modsPayload(); for (const c of clients) if (c.username) c.send({ type: 'mods', ...p }); }
 const pushHistory = (arr, m) => { arr.push(m); if (arr.length > 300) arr.splice(0, arr.length - 300); };
 const onlineLowers = () => [...new Set([...clients].filter(c => c.username).map(c => c.username.toLowerCase()))];
 const onlineNames = () => [...new Set([...clients].filter(c => c.username).map(c => c.username))];
 const clientsOf = (lower) => [...clients].filter(c => c.username && c.username.toLowerCase() === lower);
 const isOnline = (lower) => clientsOf(lower).length > 0;
 const friendsOf = (lower) => friends.get(lower) || new Set();
-const profileOut = (p) => p ? { username: p.username, displayName: p.displayName, bio: p.bio, status: p.status, avatar: p.avatar, decoration: p.decoration, banner: p.banner, theme: p.theme, color: p.color } : null;
+const profileOut = (p) => p ? { username: p.username, displayName: p.displayName, bio: p.bio, status: p.status, avatar: p.avatar, decoration: p.decoration, banner: p.banner, theme: p.theme, color: p.color, admin: ADMIN_USERS.has(p.username.toLowerCase()) } : null;
 const serverSummary = (s) => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members].map(l => getProfile(l)?.username || l), channels: s.channels });
 const groupSummary = (g) => ({ id: g.id, name: g.name, members: [...g.members].map(l => getProfile(l)?.username || l) });
 
@@ -156,7 +181,7 @@ function snapshotFor(client, token) {
     profile: profileOut(getProfile(lower)), profiles: profs,
     users: onlineNames(), servers: srv, allServers: [...servers.values()].map(serverSummary),
     groups: grps, dms,
-    friends: friendsPayload(lower),
+    friends: friendsPayload(lower), mods: modsPayload(),
   };
 }
 
@@ -193,6 +218,7 @@ function handleWsMessage(client, text) {
       if (!p || !p.pwHash) return err('No account with that username yet — Sign up first.');
       if (!verifyPw(p, pw)) { noteFail(key); return err('Wrong password.'); }
     }
+    if (banned.has(lower)) { noteFail(key); return err('🚫 This account is banned from EmberChat.'); }
     loginAttempts.delete(key);
     client.username = p.username;
     servers.get('home').members.add(lower);
@@ -204,6 +230,7 @@ function handleWsMessage(client, text) {
   if (msg.type === 'hello') { // reconnect with a session token
     const lower = sessionUser(msg.token || '');
     if (!lower || !getProfile(lower)) return err('Session expired — please log in again.');
+    if (banned.has(lower)) { sessions.delete(msg.token); return err('🚫 This account is banned from EmberChat.'); }
     client.username = getProfile(lower).username;
     servers.get('home').members.add(lower);
     send(snapshotFor(client, msg.token));
@@ -323,9 +350,47 @@ function handleWsMessage(client, text) {
       scheduleSave();
       break;
     }
+    case 'modAction': {
+      if (!isAdminLower(myLower)) return err('Only the owner can do that.');
+      const tLower = clean(msg.username, 24).toLowerCase();
+      const target = getProfile(tLower);
+      if (!target) return err('User not found.');
+      if (tLower === myLower) return err("You can't moderate yourself.");
+      if (isAdminLower(tLower)) return err('That user is an admin.');
+      const revokeSessions = () => { for (const [tok, s] of sessions) if (s.u === tLower) sessions.delete(tok); };
+      const disconnect = (type) => { revokeSessions(); for (const c of clientsOf(tLower)) { c.send({ type, message: type === 'banned' ? '🚫 You were banned by the owner.' : '⚠️ You were disconnected by the owner.' }); try { c.socket.destroy(); } catch {} } };
+      if (msg.action === 'ban') {
+        banned.add(tLower); timeouts.delete(tLower); disconnect('banned');
+        send({ type: 'toast', message: '🚫 Banned ' + target.username });
+      } else if (msg.action === 'unban') {
+        banned.delete(tLower); send({ type: 'toast', message: 'Unbanned ' + target.username });
+      } else if (msg.action === 'timeout') {
+        const mins = +msg.minutes;
+        if (!Number.isFinite(mins) || mins <= 0 || mins > 43200) return err('Usage: /timeout @user 43m — units s/m/h/d, max 30 days.');
+        const label = mins < 1 ? Math.round(mins * 60) + 's' : Math.round(mins) + 'm';
+        timeouts.set(tLower, Date.now() + mins * 60000);
+        sendTo(tLower, { type: 'toast', message: '⏱ You are timed out for ' + label + ' by the owner.' });
+        send({ type: 'toast', message: '⏱ Timed out ' + target.username + ' for ' + label });
+      } else if (msg.action === 'untimeout') {
+        timeouts.delete(tLower); sendTo(tLower, { type: 'toast', message: 'Your timeout was removed.' });
+        send({ type: 'toast', message: 'Timeout removed for ' + target.username });
+      } else if (msg.action === 'kick') {
+        disconnect('kicked'); send({ type: 'toast', message: 'Kicked ' + target.username + ' (disconnected)' });
+      } else return err('Unknown mod action.');
+      broadcastMods(); broadcastPresence(); scheduleSave();
+      break;
+    }
     case 'sendMessage': {
-      const text = clean(msg.text, 2000); if (!text) return;
-      const m = newMsg(me, text);
+      const text = clean(msg.text || '', 2000);
+      let image = null;
+      if (msg.image != null) {
+        if (validImage(msg.image)) image = msg.image;
+        else return err('Image too large or unsupported — try a smaller JPG/PNG/GIF (max ~200KB after picking).');
+      }
+      if (!text && !image) return;
+      const left = timedOutFor(myLower);
+      if (left > 0) return err('⏱ You are timed out — about ' + Math.max(1, Math.ceil(left / 60000)) + ' minute(s) left.');
+      const m = newMsg(me, text, image);
       if (msg.scope === 'server') {
         const s = servers.get(msg.serverId); const ch = s?.channels.find(c => c.id === msg.channelId);
         if (!s || !ch || !s.members.has(myLower)) return err('Join that server/channel first.');
@@ -414,6 +479,23 @@ const server = http.createServer((req, res) => {
   let urlPath = (req.url || '/').split('?')[0];
   try { urlPath = decodeURIComponent(urlPath); } catch { urlPath = '/'; }
   if (urlPath === '/health') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ ok: true, users: onlineNames().length })); }
+  if (urlPath === '/gifsearch') { // Tenor GIF picker backend: fetch tenor.com search results server-side (no API key needed)
+    let q = 'funny';
+    try { q = new URL(req.url, 'http://x').searchParams.get('q') || 'funny'; } catch {}
+    const slug = q.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'funny';
+    const done = (gifs) => { if (!res.writableEnded) { res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify({ gifs })); } };
+    const up = https.get('https://tenor.com/search/' + slug + '-gifs', { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }, timeout: 9000 }, (upRes) => {
+      let body = '', size = 0;
+      upRes.on('data', (chunk) => { size += chunk.length; if (size <= 700000) body += chunk; });
+      upRes.on('end', () => {
+        const found = [...new Set(body.match(/https:\/\/media\.tenor\.com\/[^"'\s\\]+?\.gif/g) || [])];
+        done(found.slice(0, 24));
+      });
+    });
+    up.on('error', () => done([]));
+    up.on('timeout', () => { up.destroy(); done([]); });
+    return;
+  }
   const rel = urlPath === '/' ? 'index.html' : urlPath.replace(/^\/+/, '');
   const file = path.join(PUBLIC_DIR, rel);
   if (!file.startsWith(PUBLIC_DIR)) { res.writeHead(403); return res.end('Forbidden'); }

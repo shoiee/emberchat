@@ -90,6 +90,8 @@ if you don't have it. A domain you own can use a named tunnel instead:
 | Name customization | ⚙️ Settings → Display name, bio, status |
 | Themes | 🎨 button / Settings → 8 themes (🌌 Galaxy default, Dark, Light, Purple, Ocean, Sunset, AMOLED, Forest) |
 | Accounts | Sign up / Log in on the start screen · 🚪 to log out · 🔐 in Settings to change password |
+| Images & GIFs | 🖼️ button, drag-and-drop, or paste (Ctrl+V) an image · **GIF** button searches GIFs · pasting a GIF/image link plays it inline · click an image to enlarge |
+| 🛡️ Mod commands (owner only) | The `sho` account is owner/admin (server-enforced). Just type in chat like Discord: `/timeout @user 43m`, `/ban @user`, `/unban`, `/untimeout`, `/kick` — durations `90s`, `43m`, `1h`, `1h30m`, `2d`. Type `/help` in chat for the list. Change the owner in `ADMIN_USERS` in `server.js` |
 | Decorations & banners | ⚙️ Settings → gold/rainbow/fire/ice rings, sparkles, hearts, crown + banner gradients |
 | Typing indicators, delete own messages, emoji picker, unread badges | Built in |
 
