@@ -98,7 +98,13 @@ function applyData(d) {
   if (!servers.has('home')) {
     const g = { id: 'c' + (++channelSeq), name: 'general', topic: 'Welcome!' };
     const a = { id: 'c' + (++channelSeq), name: 'announcements', topic: '' };
-    servers.set('home', { id: 'home', name: 'Galaxy HQ', emoji: '🌌', color: '#8b5cf6', owner: 'system', members: new Set(), channels: [g, a], history: new Map([[g.id, []], [a.id, []]]) });
+    servers.set('home', { id: 'home', name: 'Global Chat', emoji: '🌐', color: '#8b5cf6', owner: 'system', members: new Set(), channels: [g, a], history: new Map([[g.id, []], [a.id, []]]) });
+  }
+  // Permanent home server: rename/migrate older saved copies (e.g. ex-"Galaxy HQ") and keep the role.
+  const homeS = servers.get('home');
+  if (homeS && (homeS.name !== 'Global Chat' || homeS.emoji !== '🌐')) {
+    homeS.name = 'Global Chat'; homeS.emoji = '🌐';
+    scheduleSave();
   }
 }
 function buildState() {
@@ -367,7 +373,7 @@ function handleWsMessage(client, text) {
     case 'leaveServer': {
       const s = servers.get(msg.serverId);
       if (s && s.id !== 'home') { s.members.delete(myLower); send(snapshotFor(client)); scheduleSave(); }
-      else if (s && s.id === 'home') err('You can\'t leave Galaxy HQ.');
+      else if (s && s.id === 'home') err('🌐 Global Chat is permanent — everyone is always a member and can\'t leave.');
       break;
     }
     case 'createChannel': {
