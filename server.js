@@ -182,6 +182,21 @@ function modsPayload() {
   return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos };
 }
 function broadcastMods() { const p = modsPayload(); for (const c of clients) if (c.username) c.send({ type: 'mods', ...p }); }
+function eraseUser(tLower) { // full account erasure: profile, friends, sessions, bans/timeouts, memberships, and their messages everywhere
+  const target = getProfile(tLower); if (!target) return null;
+  const canonical = target.username;
+  profiles.delete(tLower);
+  friends.get(tLower)?.forEach(f => friends.get(f)?.delete(tLower));
+  friends.delete(tLower);
+  for (const k of [...pending]) { const [a, b] = k.split('|'); if (a === tLower || b === tLower) pending.delete(k); }
+  banned.delete(tLower); timeouts.delete(tLower);
+  const scrub = (arr) => { for (let i = arr.length - 1; i >= 0; i--) if (arr[i].from === canonical) arr.splice(i, 1); };
+  for (const s of servers.values()) { s.members.delete(tLower); for (const h of s.history.values()) scrub(h); }
+  for (const [gid, g] of [...groups]) { g.members.delete(tLower); scrub(g.history); if (!g.members.size) groups.delete(gid); }
+  for (const key of [...dmHistory.keys()]) if (key.split('|').includes(tLower)) dmHistory.delete(key);
+  revokeUserSessions(tLower);
+  return canonical;
+}
 const pushHistory = (arr, m) => { arr.push(m); if (arr.length > 300) arr.splice(0, arr.length - 300); };
 const onlineLowers = () => [...new Set([...clients].filter(c => c.username).map(c => c.username.toLowerCase()))];
 const onlineNames = () => [...new Set([...clients].filter(c => c.username).map(c => c.username))];
@@ -429,6 +444,45 @@ function handleWsMessage(client, text) {
       broadcastMods(); broadcastPresence(); scheduleSave();
       break;
     }
+    case 'purgeMessages': { // owner only: /purge 93 deletes the last 93 messages in this chat
+      if (!isAdminLower(myLower)) return err('Only the owner can purge messages.');
+      const count = Math.floor(+msg.count);
+      if (!Number.isFinite(count) || count < 1 || count > 500) return err('Usage: /purge 93 (1–500 messages).');
+      let arr = null, payload = null, recipients = [];
+      if (msg.scope === 'server') {
+        const s = servers.get(msg.serverId); const ch = s?.channels.find(c => c.id === msg.channelId);
+        if (!s || !ch || !s.members.has(myLower)) return err('Open a server channel first.');
+        arr = s.history.get(ch.id); recipients = [...s.members]; payload = { scope: 'server', serverId: s.id, channelId: ch.id };
+      } else if (msg.scope === 'dm') {
+        const otherLower = clean(msg.to, 24).toLowerCase();
+        if (!otherLower || otherLower === myLower) return err('Open a DM first.');
+        arr = dmHistory.get(dmKey(me, msg.to)) || []; recipients = [myLower, otherLower]; payload = { scope: 'dm', with: getProfile(otherLower)?.username || msg.to };
+      } else if (msg.scope === 'group') {
+        const g = groups.get(msg.groupId);
+        if (!g || !g.members.has(myLower)) return err('Open a group chat first.');
+        arr = g.history; recipients = [...g.members]; payload = { scope: 'group', groupId: g.id };
+      } else return err('Open a chat first, then /purge.');
+      if (!arr || !arr.length) return err('No messages to purge here.');
+      const removed = arr.splice(Math.max(0, arr.length - count), count);
+      const ids = removed.map(x => x.id);
+      for (const mem of recipients) sendTo(mem, { type: 'messagesPurged', ...payload, ids, count: ids.length });
+      send({ type: 'toast', message: '🧹 Purged ' + ids.length + ' message(s)' });
+      scheduleSave();
+      break;
+    }
+    case 'deleteAccount': { // self-delete, or owner deleting someone else (server-enforced)
+      const tLower = clean(msg.username, 24).toLowerCase();
+      if (!tLower) return err('Usage: /deleteaccount @username');
+      if (tLower !== myLower && !isAdminLower(myLower)) return err('Only the owner can delete other people\'s accounts. (You can delete your own in Settings.)');
+      const canonical = eraseUser(tLower);
+      if (!canonical) return err('User not found.');
+      for (const c of clientsOf(tLower)) { c.send({ type: 'accountDeleted', username: canonical, self: tLower === myLower }); try { c.socket.destroy(); } catch {} }
+      for (const c of clients) if (c.username && c.username.toLowerCase() !== tLower) c.send({ type: 'accountDeleted', username: canonical });
+      if (tLower !== myLower) send({ type: 'toast', message: '🗑 Deleted account ' + canonical });
+      broadcastPresence(); broadcastMods();
+      scheduleSave();
+      break;
+    }
     case 'sendMessage': {
       const text = clean(msg.text || '', 2000);
       let image = null;
@@ -465,7 +519,7 @@ function handleWsMessage(client, text) {
     }
     case 'deleteMessage': {
       const id = msg.messageId;
-      const delFrom = (arr) => { const i = arr.findIndex(x => x.id === id); if (i >= 0 && arr[i].from === me) { arr.splice(i, 1); return true; } return false; };
+      const delFrom = (arr) => { const i = arr.findIndex(x => x.id === id); if (i >= 0 && (arr[i].from === me || isAdminLower(myLower))) { arr.splice(i, 1); return true; } return false; };
       let done = false, payload = null;
       if (msg.scope === 'server') { const s = servers.get(msg.serverId); const h = s?.history.get(msg.channelId); if (h && delFrom(h)) { done = true; payload = { type: 'messageDeleted', scope: 'server', serverId: s.id, channelId: msg.channelId, messageId: id }; for (const mem of s.members) sendTo(mem, payload); } }
       else if (msg.scope === 'dm') { const otherLower = clean(msg.to, 24).toLowerCase(); const h = dmHistory.get(dmKey(me, otherLower)); if (h && delFrom(h)) { done = true; payload = { type: 'messageDeleted', scope: 'dm', with: otherLower, messageId: id }; sendTo(myLower, payload); sendTo(otherLower, payload); } }
