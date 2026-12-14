@@ -111,6 +111,7 @@ function handle(m) {
       modState = { banned: m.banned || [], timeouts: m.timeouts || {} };
       if (me) renderMeBar();
       refreshLists();
+      renderMain(); // refresh header member count etc. after bans/timeouts
       break;
     case 'banned':
     case 'kicked':
@@ -317,7 +318,7 @@ function renderChannels() {
 function renderMembers() {
   const ul = $('#memberList'); if (!ul || view.kind !== 'server') return; ul.innerHTML = '';
   const s = servers.find(x => x.id === view.serverId); if (!s) return;
-  const members = [...s.members].sort((a, b) => (online.has(b) - online.has(a)) || a.localeCompare(b));
+  const members = [...s.members].filter(m => !isBannedUser(m.username || m)).sort((a, b) => (online.has(b) - online.has(a)) || a.localeCompare(b)); // banned users are gone from the list, not just tagged
   for (const m of members) {
     const li = userRow(m, m === s.owner ? '👑 Owner' : statusLabel(profileOf(m)), false, () => openProfile(m));
     ul.appendChild(li);
@@ -362,7 +363,7 @@ function currentMessages() {
   return [];
 }
 function currentTitle() {
-  if (view.kind === 'server') { const s = servers.find(x => x.id === view.serverId); const c = s?.channels.find(x => x.id === view.channelId); return ['#' + (c?.name || ''), (c?.topic || s?.name || '') + ' • ' + (s?.members.length || 0) + ' members']; }
+  if (view.kind === 'server') { const s = servers.find(x => x.id === view.serverId); const c = s?.channels.find(x => x.id === view.channelId); return ['#' + (c?.name || ''), (c?.topic || s?.name || '') + ' • ' + (s?.members.filter(m => !isBannedUser(m.username || m)).length || 0) + ' members']; }
   if (view.kind === 'dm') { const p = profileOf(view.user); return [p.displayName || view.user, '@' + view.user + ' • ' + statusLabel(p)]; }
   if (view.kind === 'group') { const g = groups.find(x => x.id === view.id); return [g?.name || 'Group chat', (g?.members.length || 0) + ' members']; }
   return ['Friends', ''];
