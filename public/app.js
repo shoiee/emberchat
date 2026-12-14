@@ -174,7 +174,7 @@ function onSnapshot(m) {
   if (m.friends) friendData = { friends: m.friends.friends || [], pendingIn: m.friends.pendingIn || [], pendingOut: m.friends.pendingOut || [] };
   if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {} };
   const savedTheme = localStorage.getItem('ember_theme');
-  applyTheme(savedTheme || me.theme || 'galaxy');
+  applyTheme(preferredTheme(me.theme));
   $('#login').hidden = true; $('#app').hidden = false;
   renderMeBar(); renderRail();
   if (view.kind === 'home') { // on (re)connect, land in Galaxy HQ #general
@@ -198,7 +198,16 @@ function onMessageDeleted(m) {
 }
 
 // ---------- theme ----------
-function applyTheme(t) { document.documentElement.dataset.theme = t; localStorage.setItem('ember_theme', t); }
+function applyTheme(t, explicit) {
+  const theme = t || 'galaxy';
+  document.documentElement.dataset.theme = theme;
+  localStorage.setItem('ember_theme', theme);
+  if (explicit) localStorage.setItem('ember_theme_explicit', '1'); // user hand-picked a theme in Settings
+}
+function preferredTheme(profileTheme) {
+  // Galaxy is the default for everyone — an old saved/profile theme only wins if the user explicitly picked one in Settings.
+  return localStorage.getItem('ember_theme_explicit') ? (localStorage.getItem('ember_theme') || profileTheme || 'galaxy') : 'galaxy';
+}
 
 // ---------- rendering: rail / sidebar ----------
 function renderRail() {
@@ -481,21 +490,29 @@ function parseDuration(s) {
   return total > 0 && total <= 43200 ? total : null;
 }
 function handleSlashCommand(text) {
-  const parts = text.slice(1).trim().split(/\s+/);
-  const cmd = (parts[0] || '').toLowerCase();
+  // Usernames may contain spaces: /timeout @Mary Jane 43m — the target is everything
+  // between the command and the FINAL duration token; for other commands it's the rest of the line.
+  const body = text.slice(1).trim();
+  const sp = body.indexOf(' ');
+  const cmd = (sp === -1 ? body : body.slice(0, sp)).toLowerCase();
+  const rest = sp === -1 ? '' : body.slice(sp).trim();
   if (cmd === 'help') {
-    toast('⌨️ Commands: /timeout @user 43m · /untimeout @user · /ban @user · /unban @user · /kick @user — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
+    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
     return true;
   }
   if (!['timeout', 'untimeout', 'ban', 'unban', 'kick'].includes(cmd)) return false;
   if (!me || !me.admin) { toast('Only the owner (Sho) can use mod commands. 🛡️', true); return true; }
-  const username = (parts[1] || '').replace(/^@/, '');
-  if (!username) { toast('Usage: /' + cmd + ' @username' + (cmd === 'timeout' ? ' 43m' : ''), true); return true; }
   if (cmd === 'timeout') {
-    const mins = parseDuration(parts[2]);
-    if (mins == null) { toast('Give a duration like 43m, 1h or 90s — e.g. /timeout @' + username + ' 43m', true); return true; }
+    const m = rest.match(/^(.*?)\s+(\S+)$/);
+    const username = m ? m[1].trim().replace(/^@/, '') : '';
+    const mins = m ? parseDuration(m[2]) : null;
+    if (!username || mins == null) { toast('Usage: /timeout @username 43m — e.g. /timeout @Mary Jane 43m (durations: 90s, 43m, 1h, 2d)', true); return true; }
     modAct('timeout', username, mins);
-  } else modAct(cmd, username);
+    return true;
+  }
+  const username = rest.replace(/^@/, '').trim();
+  if (!username) { toast('Usage: /' + cmd + ' @username', true); return true; }
+  modAct(cmd, username);
   return true;
 }
 function openModPanel() {
@@ -649,7 +666,7 @@ function renderPickers() {
   const tp = $('#themePicker'); tp.innerHTML = '';
   for (const [id, label] of THEMES) {
     const b = el('button', 'theme-card theme-' + id + (document.documentElement.dataset.theme === id ? ' selected' : ''), label);
-    b.addEventListener('click', () => { applyTheme(id); send({ type: 'setProfile', theme: id }); renderPickers(); });
+    b.addEventListener('click', () => { applyTheme(id, true); send({ type: 'setProfile', theme: id }); renderPickers(); });
     tp.appendChild(b);
   }
 }
@@ -890,5 +907,5 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.q
 // restore last username for convenience + stay logged in with the saved session token
 const savedName = localStorage.getItem('ember_username');
 if (savedName) $('#nameInput').value = savedName;
-applyTheme(localStorage.getItem('ember_theme') || 'galaxy');
+applyTheme(preferredTheme());
 if (localStorage.getItem('ember_token')) connectSaved();
