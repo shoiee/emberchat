@@ -424,7 +424,11 @@ function handleWsMessage(client, text) {
       const revokeSessions = () => revokeUserSessions(tLower);
       const disconnect = (type) => { revokeSessions(); for (const c of clientsOf(tLower)) { c.send({ type, message: type === 'banned' ? '🚫 You were banned by the owner.' : '⚠️ You were disconnected by the owner.' }); try { c.socket.destroy(); } catch {} } };
       if (msg.action === 'ban') {
-        banned.add(tLower); timeouts.delete(tLower); disconnect('banned');
+        banned.add(tLower); timeouts.delete(tLower);
+        // Discord-style: a ban also removes them from every server/group member list (home re-joins automatically if unbanned + they log in)
+        for (const sv of servers.values()) sv.members.delete(tLower);
+        for (const [gid, g] of [...groups]) { g.members.delete(tLower); if (!g.members.size) groups.delete(gid); }
+        disconnect('banned');
         send({ type: 'toast', message: '🚫 Banned ' + target.username });
       } else if (msg.action === 'unban') {
         banned.delete(tLower); send({ type: 'toast', message: 'Unbanned ' + target.username });
