@@ -29,7 +29,7 @@ let typingTimers = {};
 let friendTab = 'online';
 let draftProfile = null;       // settings draft
 let pickedServerColor = SERVER_COLORS[0];
-let modState = { banned: [], timeouts: {} }; // {banned:[username], timeouts:{lower:{username,expires}}}
+let modState = { banned: [], timeouts: {}, bannedIPs: [] }; // {banned:[username], timeouts:{lower:{username,expires}}, bannedIPs:[...] (admin only)}
 let pendingImage = null;       // dataURL attached to the next message
 const isBannedUser = (u) => modState.banned.some(x => escLower(x) === escLower(u));
 const timeoutLeft = (u) => { const t = modState.timeouts[escLower(u)]; return t ? Math.max(0, t.expires - Date.now()) : 0; };
@@ -108,7 +108,7 @@ function handle(m) {
       break;
     case 'toast': toast(m.message); break;
     case 'mods':
-      modState = { banned: m.banned || [], timeouts: m.timeouts || {} };
+      modState = { banned: m.banned || [], timeouts: m.timeouts || {}, bannedIPs: m.bannedIPs || [] };
       if (me) renderMeBar();
       refreshLists();
       renderMain(); // refresh header member count etc. after bans/timeouts
@@ -206,7 +206,7 @@ function onSnapshot(m) {
   servers = m.servers || []; allServers = m.allServers || [];
   groups = m.groups || []; dms = m.dms || {};
   if (m.friends) friendData = { friends: m.friends.friends || [], pendingIn: m.friends.pendingIn || [], pendingOut: m.friends.pendingOut || [] };
-  if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {} };
+  if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {}, bannedIPs: m.mods.bannedIPs || [] };
   const savedTheme = localStorage.getItem('ember_theme');
   applyTheme(preferredTheme(me.theme));
   $('#login').hidden = true; $('#app').hidden = false;
@@ -509,7 +509,7 @@ async function loadGifs(q) { // backed by our server's /gifsearch (Tenor search,
 }
 
 // ---------- mod panel (owner only; server enforces) ----------
-function modAct(action, username, minutes) { send({ type: 'modAction', action, username, ...(minutes ? { minutes } : {}) }); }
+function modAct(action, username, minutes, ip) { send({ type: 'modAction', action, username, ...(minutes ? { minutes } : {}), ...(ip ? { ip } : {}) }); }
 // Discord-style slash commands typed in chat: /timeout @user 43m · /ban @user · /unban @user · /untimeout @user · /kick @user · /help
 function parseDuration(s) {
   if (!s) return null;
@@ -532,10 +532,10 @@ function handleSlashCommand(text) {
   const cmd = (sp === -1 ? body : body.slice(0, sp)).toLowerCase();
   const rest = sp === -1 ? '' : body.slice(sp).trim();
   if (cmd === 'help') {
-    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name · /purge 93 · /deleteaccount @user name — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
+    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name · /purge 93 · /deleteaccount @user name · /ipban @user name (or /ipban 1.2.3.4) · /unbanip — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
     return true;
   }
-  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick', 'purge', 'deleteaccount'].includes(cmd)) return false;
+  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick', 'purge', 'deleteaccount', 'ipban', 'unbanip'].includes(cmd)) return false;
   if (!me || !me.admin) { toast('Only the owner (Sho) can use mod commands. 🛡️', true); return true; }
   if (cmd === 'purge') {
     const count = Math.floor(+rest);
@@ -550,6 +550,13 @@ function handleSlashCommand(text) {
     const username = rest.replace(/^@/, '').trim();
     if (!username) { toast('Usage: /deleteaccount @username', true); return true; }
     if (confirm('🗑 Permanently delete the account "' + username + '"? Their profile, friends, and messages will be erased. This cannot be undone.')) send({ type: 'deleteAccount', username });
+    return true;
+  }
+  if (cmd === 'ipban' || cmd === 'unbanip') {
+    const arg = rest.replace(/^@/, '').trim();
+    if (!arg) { toast('Usage: /' + cmd + ' @username — or /' + cmd + ' 1.2.3.4', true); return true; }
+    const isIp = /^(\d{1,3}\.){3}\d{1,3}$/.test(arg) || (arg.includes(':') && /^[0-9a-fA-F:]+$/.test(arg));
+    modAct(cmd, isIp ? undefined : arg, null, isIp ? arg : undefined);
     return true;
   }
   if (cmd === 'timeout') {
@@ -679,7 +686,7 @@ function openProfile(username) {
     const msg = el('button', 'btn-accent', '💬 Message'); msg.addEventListener('click', () => { closeOverlay('profilePopup'); openDM(username); }); acts.appendChild(msg);
     if (!isFriend) { const add = el('button', 'btn-ghost', '+ Add friend'); add.addEventListener('click', () => send({ type: 'friendRequest', to: username })); acts.appendChild(add); }
     else { const rem = el('button', 'btn-ghost', 'Remove friend'); rem.addEventListener('click', () => { if (confirm('Remove friend?')) { send({ type: 'friendRemove', username }); closeOverlay('profilePopup'); } }); acts.appendChild(rem); }
-    if (me.admin && !p.admin) acts.appendChild(el('span', 'hint', '⌨️ Mod: /timeout @' + username + ' 43m · /ban @' + username));
+    if (me.admin && !p.admin) acts.appendChild(el('span', 'hint', '⌨️ Mod: /timeout @' + username + ' 43m · /ban @' + username + ' · /ipban @' + username));
   } else {
     const edit = el('button', 'btn-accent', '✏️ Edit profile'); edit.addEventListener('click', () => { closeOverlay('profilePopup'); openSettings(); }); acts.appendChild(edit);
   }
