@@ -171,6 +171,21 @@ function handle(m) {
       for (const id of ids) document.querySelectorAll(`[data-mid="${id}"]`).forEach(n => n.remove());
       break;
     }
+    case 'reactionsUpdated': {
+      let target = null;
+      const scan = (arr) => { const f = (arr || []).find(x => x.id === m.messageId); if (f) target = f; };
+      for (const s of servers) for (const arr of Object.values(s.history || {})) scan(arr);
+      for (const g of groups) scan(g.messages);
+      for (const arr of Object.values(dms)) scan(arr);
+      if (target) target.reactions = m.reactions;
+      const node = document.querySelector(`[data-mid="${m.messageId}"]`);
+      if (node && target) {
+        node.querySelector('.reactions')?.remove();
+        const rp = reactionPills(target);
+        if (rp) node.querySelector('.body')?.appendChild(rp);
+      }
+      break;
+    }
     case 'accountDeleted': {
       const lower = escLower(m.username);
       profiles.delete(lower);
@@ -572,6 +587,78 @@ function handleSlashCommand(text) {
   modAct(cmd, username);
   return true;
 }
+// ---------- reactions ----------
+function reactionPills(m) {
+  if (!m.reactions?.length) return null;
+  const box = el('div', 'reactions');
+  for (const r of m.reactions) {
+    const mine = me && r.users.some(u => escLower(u) === escLower(me.username));
+    const b = el('button', 'reaction' + (mine ? ' mine-react' : ''), r.emoji + ' ' + r.users.length);
+    b.title = 'React with ' + r.emoji;
+    b.addEventListener('click', () => sendReaction(m, r.emoji));
+    box.appendChild(b);
+  }
+  return box;
+}
+function sendReaction(m, emoji) {
+  const base = { type: 'toggleReaction', messageId: m.id, emoji };
+  if (view.kind === 'server') send({ ...base, scope: 'server', serverId: view.serverId, channelId: view.channelId });
+  else if (view.kind === 'dm') send({ ...base, scope: 'dm', to: view.user });
+  else if (view.kind === 'group') send({ ...base, scope: 'group', groupId: view.id });
+}
+
+// ---------- Ctrl+K quick switcher ----------
+let paletteItems = [], paletteIndex = 0;
+function openPalette() {
+  if (!me) return;
+  $('#paletteModal').hidden = false;
+  const inp = $('#paletteInput'); inp.value = '';
+  renderPalette('');
+  setTimeout(() => inp.focus(), 30);
+}
+function closePalette() { $('#paletteModal').hidden = true; }
+function setPaletteIndex(i) {
+  paletteIndex = Math.max(0, Math.min(i, paletteItems.length - 1));
+  document.querySelectorAll('.pal-item').forEach((n, j) => n.classList.toggle('sel', j === paletteIndex));
+  const sel = document.querySelector('.pal-item.sel');
+  if (sel) sel.scrollIntoView({ block: 'nearest' });
+}
+function renderPalette(q) {
+  const box = $('#paletteResults'); if (!box) return;
+  box.innerHTML = '';
+  const query = escLower(q || '');
+  const items = [];
+  for (const s of servers) {
+    items.push({ icon: s.emoji || '🌐', label: s.name, sub: 'Server', run: () => openServer(s.id, s.channels[0]?.id) });
+    for (const ch of s.channels || []) items.push({ icon: '#', label: ch.name, sub: 'in ' + s.name, run: () => openChannel(s.id, ch.id) });
+  }
+  for (const g of groups) items.push({ icon: '👥', label: g.name, sub: 'Group chat', run: () => openGroup(g.id) });
+  const dmNames = new Set([...Object.keys(dms), ...friendData.friends.map(f => escLower(f.username))]);
+  for (const lower of dmNames) {
+    const p = profiles.get(lower);
+    if (p) items.push({ icon: '💬', label: p.displayName || p.username, sub: '@' + p.username + (online.has(p.username) ? ' • online' : ''), run: () => openDM(p.username) });
+  }
+  items.push({ icon: '👥', label: 'Friends', sub: 'See your friends list', run: () => openFriends('online') });
+  const filtered = query ? items.filter(i => escLower(i.label + ' ' + i.sub).includes(query)) : items;
+  paletteItems = filtered; paletteIndex = 0;
+  if (!filtered.length) { box.appendChild(el('p', 'hint', 'No matches — try a server, channel or friend name.')); return; }
+  filtered.slice(0, 30).forEach((it, i) => {
+    const b = el('button', 'pal-item' + (i === 0 ? ' sel' : ''));
+    b.appendChild(el('span', 'pal-icon', it.icon));
+    const mid = el('span', 'pal-mid');
+    mid.appendChild(el('div', 'pal-label', it.label));
+    mid.appendChild(el('div', 'pal-sub', it.sub));
+    b.appendChild(mid);
+    b.addEventListener('click', () => { closePalette(); it.run(); });
+    b.addEventListener('mouseenter', () => setPaletteIndex(i));
+    box.appendChild(b);
+  });
+}
+function activatePalette() {
+  const it = paletteItems[paletteIndex];
+  if (it) { closePalette(); it.run(); }
+}
+
 function openModPanel() {
   if (!me || !me.admin) return toast('Mod panel is owner-only. 🛡️', true);
   renderModList(); $('#modModal').hidden = false;
@@ -632,6 +719,10 @@ function messageNode(m, prev) {
   author.addEventListener('click', () => openProfile(m.from));
   meta.appendChild(author);
   meta.appendChild(el('time', '', fmtTime(m.ts)));
+  const reactBtn = el('button', 'react-btn', '❤️');
+  reactBtn.title = 'React ❤️';
+  reactBtn.addEventListener('click', () => sendReaction(m, '❤️'));
+  meta.appendChild(reactBtn);
   body.appendChild(meta);
   const imgUrl = m.image || extractImageUrl(m.text);
   if (m.text && m.text.trim() !== imgUrl) body.appendChild(el('div', 'text', m.text));
@@ -642,6 +733,8 @@ function messageNode(m, prev) {
     img.addEventListener('error', () => img.remove());
     body.appendChild(img);
   }
+  const rp = reactionPills(m);
+  if (rp) body.appendChild(rp);
   row.appendChild(body);
   if (mine || me?.admin) { // delete your own message — or anyone's, if you're the owner
     const del = el('button', 'del', mine ? '🗑 Delete' : '🛡️ Delete');
@@ -965,7 +1058,16 @@ $('#createGroupBtn').addEventListener('click', () => {
 });
 document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click', () => closeOverlay(b.dataset.close)));
 document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', (e) => { if (e.target === o) o.hidden = true; }));
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.overlay').forEach(o => o.hidden = true); });
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  if (e.key === 'Escape') document.querySelectorAll('.overlay').forEach(o => o.hidden = true);
+});
+$('#paletteInput').addEventListener('input', (e) => renderPalette(e.target.value));
+$('#paletteInput').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowDown') { e.preventDefault(); setPaletteIndex(paletteIndex + 1); }
+  else if (e.key === 'ArrowUp') { e.preventDefault(); setPaletteIndex(paletteIndex - 1); }
+  else if (e.key === 'Enter') { e.preventDefault(); activatePalette(); }
+});
 
 // restore last username for convenience + stay logged in with the saved session token
 const savedName = localStorage.getItem('ember_username');

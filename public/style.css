@@ -273,6 +273,43 @@ button.primary:hover{background:var(--accent2)}
 ::-webkit-scrollbar-thumb{background:var(--bg);border:2px solid transparent;background-clip:padding-box;border-radius:8px}
 ::-webkit-scrollbar-track{background:transparent}
 
+/* ---- cooler galaxy fx + reactions + palette (transform/opacity only, no lag) ---- */
+#bgFx{display:none}
+[data-theme="galaxy"] #bgFx{display:block;position:fixed;inset:0;z-index:0;overflow:hidden;pointer-events:none}
+#bgFx .blob{position:absolute;border-radius:50%;will-change:transform}
+#bgFx .b1{width:52vw;height:52vw;left:-12vw;top:-18vw;background:radial-gradient(circle,rgba(124,58,237,.20),transparent 65%);animation:emberFloat1 34s ease-in-out infinite alternate}
+#bgFx .b2{width:44vw;height:44vw;right:-10vw;top:28vh;background:radial-gradient(circle,rgba(8,145,178,.15),transparent 65%);animation:emberFloat2 42s ease-in-out infinite alternate}
+#bgFx .b3{width:38vw;height:38vw;left:32vw;bottom:-16vw;background:radial-gradient(circle,rgba(219,39,119,.12),transparent 65%);animation:emberFloat1 50s ease-in-out infinite alternate-reverse}
+@keyframes emberFloat1{from{transform:translate3d(0,0,0) scale(1)}to{transform:translate3d(7vw,5vh,0) scale(1.18)}}
+@keyframes emberFloat2{from{transform:translate3d(0,0,0) scale(1.1)}to{transform:translate3d(-6vw,8vh,0) scale(.94)}}
+#bgFx .shooting-star{position:absolute;top:14%;left:82%;width:150px;height:2px;border-radius:2px;background:linear-gradient(90deg,#fff,transparent);transform:rotate(-32deg);opacity:0;animation:emberShoot 9s ease-in infinite}
+@keyframes emberShoot{0%,86%{opacity:0;transform:rotate(-32deg) translate3d(0,0,0)}8%{opacity:.95}20%{opacity:0;transform:rotate(-32deg) translate3d(-34vw,18vh,0)}100%{opacity:0;transform:rotate(-32deg) translate3d(-34vw,18vh,0)}}
+[data-theme="galaxy"] .rail-btn{transition:transform .15s ease,border-radius .15s ease,box-shadow .15s ease}
+[data-theme="galaxy"] .rail-btn:hover{transform:scale(1.09) rotate(-3deg)}
+.badge{animation:emberBadgePulse 1.6s ease-in-out infinite}
+@keyframes emberBadgePulse{0%,100%{transform:scale(1)}50%{transform:scale(1.18)}}
+[data-theme="galaxy"] #chatTitle{background:linear-gradient(90deg,#e9d5ff,#a5f3fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+[data-theme="galaxy"] .login-card h1{background:linear-gradient(90deg,#c4b5fd,#f0abfc,#67e8f9);-webkit-background-clip:text;background-clip:text;color:transparent}
+[data-theme="galaxy"] .msg .body{box-shadow:0 3px 14px rgba(0,0,0,.35)}
+[data-theme="galaxy"] .msg-image{box-shadow:0 8px 26px rgba(0,0,0,.5)}
+.banner-galaxy{background-size:180% 180%;animation:emberBanner 16s ease-in-out infinite alternate}
+@keyframes emberBanner{from{background-position:0% 40%}to{background-position:90% 70%}}
+.msg .react-btn{margin-left:auto;opacity:0;font-size:14px;background:var(--bg4);border-radius:999px;padding:2px 9px;flex:none}
+.msg:hover .react-btn{opacity:1}
+.reactions{display:flex;gap:6px;flex-wrap:wrap;margin-top:7px}
+.reaction{background:rgba(124,58,237,.18);border:1px solid var(--bubble-border);border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700;line-height:1.5}
+.reaction:hover{border-color:var(--accent)}
+.reaction.mine-react{background:linear-gradient(135deg,var(--accent),#c026d3);color:#fff;border-color:transparent}
+.palette-modal{padding:14px}
+#paletteInput{font-size:16px;padding:13px 14px}
+#paletteResults{margin-top:10px;max-height:52dvh;overflow-y:auto;display:flex;flex-direction:column;gap:3px}
+.pal-item{display:flex;align-items:center;gap:11px;width:100%;text-align:left;padding:9px 11px;border-radius:10px;color:var(--muted)}
+.pal-item .pal-icon{font-size:19px;width:28px;text-align:center;flex:none}
+.pal-item .pal-label{font-weight:700;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pal-item .pal-sub{font-size:12px;color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pal-item.sel{background:linear-gradient(90deg,rgba(124,58,237,.40),rgba(124,58,237,.10))}
+.pal-mid{flex:1;min-width:0}
+
 @media (max-width:1050px){#sidebar{flex-basis:210px;width:210px}}
 @media (max-width:760px){
   #sidebar{position:fixed;left:72px;top:0;bottom:0;z-index:40;transform:translateX(-130%);transition:transform .15s ease;width:min(280px,78vw)}

@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div id="bgFx" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="shooting-star"></span></div>
 
 <!-- LOGIN -->
 <div id="login">
@@ -222,6 +223,15 @@
 <!-- IMAGE LIGHTBOX -->
 <div id="imgOverlay" class="overlay" hidden>
   <img id="imgOverlayImg" alt="Full size image">
+</div>
+
+<!-- CTRL+K QUICK SWITCHER -->
+<div id="paletteModal" class="overlay" hidden>
+  <div class="modal palette-modal">
+    <input id="paletteInput" placeholder="Jump to a server, channel, chat or friend…" autocomplete="off">
+    <div id="paletteResults"></div>
+    <p class="hint" style="margin:10px 2px 0">↑↓ to choose · Enter to go · Esc to close</p>
+  </div>
 </div>
 
 <div id="toasts"></div>
