@@ -96,6 +96,8 @@ if you don't have it. A domain you own can use a named tunnel instead:
 | Name customization | ⚙️ Settings → Display name, bio, status |
 | Themes | 🎨 button / Settings → 8 themes (🌌 Galaxy default, Dark, Light, Purple, Ocean, Sunset, AMOLED, Forest) |
 | Accounts | Sign up / Log in on the start screen · 🚪 to log out · 🔐 in Settings to change password |
+| Reactions | Hover a message → ❤️ to react (🔥/😂 via the pills); click a pill to toggle yours |
+| Ctrl+K palette | Press **Ctrl+K** anywhere and jump to any server/channel/DM/friend by typing its name |
 | Images & GIFs | 🖼️ button, drag-and-drop, or paste (Ctrl+V) an image · **GIF** button searches GIFs · pasting a GIF/image link plays it inline · click an image to enlarge |
 | 🛡️ Mod commands (owner only) | The `sho` account is owner/admin (server-enforced). Just type in chat like Discord: `/timeout @user 43m`, `/ban @user`, `/unban`, `/untimeout`, `/kick`, `/purge 93` (deletes the last 93 messages in the current chat), `/deleteaccount @user` — durations `90s`, `43m`, `1h`, `1h30m`, `2d`. Usernames with spaces work too: `/timeout @Mary Jane 43m`. The owner can also delete anyone's specific message (hover 🛡️ Delete), and anyone can delete their own account in Settings → Danger zone. **IP bans:** `/ipban @user` or `/ipban 1.2.3.4`, `/unbanip …` — blocks that IP at the page, WebSocket, and login (real client IP via `X-Forwarded-For` behind proxies; banning your own/shared IP is refused to prevent lockout). Type `/help` in chat for the list. Change the owner in `ADMIN_USERS` in `server.js` |
 | Decorations & banners | ⚙️ Settings → gold/rainbow/fire/ice rings, sparkles, hearts, crown + banner gradients |

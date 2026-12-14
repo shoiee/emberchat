@@ -567,6 +567,36 @@ function handleWsMessage(client, text) {
       }
       break;
     }
+    case 'toggleReaction': {
+      const emoji = ['❤️', '🔥', '😂'].includes(msg.emoji) ? msg.emoji : null;
+      if (!emoji) return err('Unsupported reaction.');
+      if (timedOutFor(myLower) > 0) return err('⏱ You are timed out — you can\'t react right now.');
+      let arr = null, payload = null, recipients = [];
+      if (msg.scope === 'server') {
+        const s = servers.get(msg.serverId); const ch = s?.channels.find(c => c.id === msg.channelId);
+        if (!s || !ch || !s.members.has(myLower)) return err('Join that server/channel first.');
+        arr = s.history.get(ch.id); recipients = [...s.members]; payload = { scope: 'server', serverId: s.id, channelId: ch.id };
+      } else if (msg.scope === 'dm') {
+        const otherLower = clean(msg.to, 24).toLowerCase();
+        if (!otherLower || otherLower === myLower) return err('Bad DM.');
+        arr = dmHistory.get(dmKey(me, msg.to)) || []; recipients = [myLower, otherLower]; payload = { scope: 'dm', with: getProfile(otherLower)?.username || msg.to };
+      } else if (msg.scope === 'group') {
+        const g = groups.get(msg.groupId);
+        if (!g || !g.members.has(myLower)) return err('Not in that group chat.');
+        arr = g.history; recipients = [...g.members]; payload = { scope: 'group', groupId: g.id };
+      } else return err('Open a chat first.');
+      const m = arr.find(x => x.id === msg.messageId);
+      if (!m) return err('Message not found (it may have been purged).');
+      if (!Array.isArray(m.reactions)) m.reactions = [];
+      let r = m.reactions.find(x => x.emoji === emoji);
+      if (!r) { r = { emoji, users: [] }; m.reactions.push(r); }
+      const i = r.users.indexOf(myLower);
+      if (i >= 0) r.users.splice(i, 1); else r.users.push(myLower);
+      if (!r.users.length) m.reactions = m.reactions.filter(x => x !== r);
+      for (const mem of recipients) sendTo(mem, { type: 'reactionsUpdated', ...payload, messageId: m.id, reactions: m.reactions });
+      scheduleSave();
+      break;
+    }
     case 'deleteMessage': {
       const id = msg.messageId;
       const delFrom = (arr) => { const i = arr.findIndex(x => x.id === id); if (i >= 0 && (arr[i].from === me || isAdminLower(myLower))) { arr.splice(i, 1); return true; } return false; };
