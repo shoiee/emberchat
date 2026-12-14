@@ -72,11 +72,16 @@ if you don't have it. A domain you own can use a named tunnel instead:
 > Notes:
 > - Free tiers may "sleep" and reset — data is saved to `data.json` next to
 >   `server.js` on your own machine/VPS; on ephemeral hosts it resets on redeploy.
-> - Auth is built in (hashed passwords + session tokens + login rate-limiting),
->   but this is still a small self-hosted app — use a password you don't reuse
->   for banking/email, and note accounts live in `data.json`, so on ephemeral
->   hosts (Render free) a redeploy resets accounts/chats. Put it on a VPS with
->   the file on disk (or swap `data.json` for Postgres) to keep everything forever.
+> - Auth is built in (hashed passwords + persistent hashed sessions + login
+>   rate-limiting) — use a password you don't reuse for banking/email.
+> - **Keeping accounts/chats across redeploys:** Render's free disk is wiped on
+>   every redeploy, which reset `data.json` (accounts included). Set a free
+>   [Neon](https://neon.tech) Postgres database instead: create a project, copy
+>   its connection string, and add it to the host as env var
+>   `DATABASE_URL=postgresql://…` — the server then stores everything in
+>   Postgres (table `ember_state`, created automatically) and redeploys no
+>   longer wipe accounts, chats, or logins. Without `DATABASE_URL` it falls
+>   back to local `data.json`.
 
 ## Features
 

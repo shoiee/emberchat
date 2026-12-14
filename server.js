@@ -66,9 +66,9 @@ function ensureProfile(username) {
   if (!profiles.has(lower)) profiles.set(lower, defaultProfile(username));
   return profiles.get(lower);
 }
-function loadData() {
+function applyData(d) {
+  d = d || {};
   try {
-    const d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
     for (const p of d.profiles || []) profiles.set(p.username.toLowerCase(), { ...defaultProfile(p.username), ...p });
     for (const f of d.friends || []) { // [a,b] pairs
       if (!friends.has(f[0])) friends.set(f[0], new Set());
@@ -101,26 +101,57 @@ function loadData() {
     servers.set('home', { id: 'home', name: 'Galaxy HQ', emoji: '🌌', color: '#8b5cf6', owner: 'system', members: new Set(), channels: [g, a], history: new Map([[g.id, []], [a.id, []]]) });
   }
 }
+function buildState() {
+  return {
+    profiles: [...profiles.values()], pending: [...pending],
+    banned: [...banned], timeouts: Object.fromEntries(timeouts),
+    sessions: [...sessions.entries()].filter(([, s]) => s.exp > Date.now()).map(([h, s]) => ({ h, u: s.u, exp: s.exp })),
+    friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
+    servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
+    groups: [...groups.values()].map(g => ({ id: g.id, name: g.name, members: [...g.members], history: g.history })),
+    dmHistory: Object.fromEntries(dmHistory),
+    serverSeq, channelSeq, groupSeq, msgSeq,
+  };
+}
+// ---- durable storage: Postgres (DATABASE_URL) if configured, else data.json on disk ----
+// Render's free disk is wiped on every redeploy — a database (e.g. free Neon Postgres) survives redeploys.
+let pgPool = null;
+if (process.env.DATABASE_URL) {
+  try {
+    const { Pool } = require('pg');
+    pgPool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: process.env.PGSSL === '0' ? false : { rejectUnauthorized: false }, max: 4 });
+    pgPool.on('error', (e) => console.error('[db] pool error:', e.message));
+    console.log('[db] DATABASE_URL detected — using Postgres for persistent storage');
+  } catch (e) {
+    console.error('[db] pg unavailable, falling back to data.json:', e.message);
+    pgPool = null;
+  }
+}
+async function initState() {
+  let d = null;
+  if (pgPool) {
+    try {
+      await pgPool.query('CREATE TABLE IF NOT EXISTS ember_state (id int PRIMARY KEY, data jsonb NOT NULL, updated_at timestamptz NOT NULL DEFAULT now())');
+      const r = await pgPool.query('SELECT data FROM ember_state WHERE id = 1');
+      if (r.rows[0]?.data) d = r.rows[0].data;
+    } catch (e) { console.error('[db] load failed, using data.json:', e.message); }
+  }
+  if (!d) { try { d = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch {} }
+  applyData(d || {});
+  if (pgPool && d) scheduleSave(); // make sure the DB copy exists
+}
 let saveTimer = null;
 function scheduleSave() {
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const data = {
-        profiles: [...profiles.values()], pending: [...pending],
-        banned: [...banned], timeouts: Object.fromEntries(timeouts),
-        sessions: [...sessions.entries()].filter(([, s]) => s.exp > Date.now()).map(([h, s]) => ({ h, u: s.u, exp: s.exp })),
-        friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
-        servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
-        groups: [...groups.values()].map(g => ({ id: g.id, name: g.name, members: [...g.members], history: g.history })),
-        dmHistory: Object.fromEntries(dmHistory),
-        serverSeq, channelSeq, groupSeq, msgSeq,
-      };
-      fs.writeFile(DATA_FILE, JSON.stringify(data), () => {});
-    } catch {}
-  }, 400);
+  saveTimer = setTimeout(async () => {
+    let blob = '';
+    try { blob = JSON.stringify(buildState()); fs.writeFile(DATA_FILE, blob, () => {}); } catch {}
+    if (pgPool && blob) {
+      try { await pgPool.query('INSERT INTO ember_state (id, data, updated_at) VALUES (1, $1::jsonb, now()) ON CONFLICT (id) DO UPDATE SET data = EXCLUDED.data, updated_at = now()', [blob]); }
+      catch (e) { console.error('[db] save failed:', e.message); }
+    }
+  }, 700);
 }
-loadData();
 
 // ---------------- helpers ----------------
 const clean = (s, max) => typeof s === 'string' ? [...s.trim()].slice(0, max).join('') : '';
@@ -130,7 +161,7 @@ const dmKey = (a, b) => [a.toLowerCase(), b.toLowerCase()].sort().join('|');
 const newMsg = (from, text, image) => ({ id: 'm' + (++msgSeq), from, text: text.slice(0, 2000), ts: Date.now(), ...(image ? { image } : {}) });
 function validImage(img) {
   if (typeof img !== 'string') return false;
-  if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/.test(img)) return img.length < 290000;
+  if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/.test(img)) return img.length < 2500000;
   try {
     const u = new URL(img);
     if (u.protocol !== 'https:') return false;
@@ -397,7 +428,7 @@ function handleWsMessage(client, text) {
       let image = null;
       if (msg.image != null) {
         if (validImage(msg.image)) image = msg.image;
-        else return err('Image too large or unsupported — try a smaller JPG/PNG/GIF (max ~200KB after picking).');
+        else return err('Image too large or unsupported — GIFs up to ~1.8MB, photos auto-compress to ~1.8MB; or paste a Tenor/GIPHY link.');
       }
       if (!text && !image) return;
       const left = timedOutFor(myLower);
@@ -466,7 +497,7 @@ function attachWs(socket) {
       let len = b1 & 0x7f, off = 2;
       if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4; }
       else if (len === 127) { if (buf.length < 10) return; len = Number(buf.readBigUInt64BE(2)); off = 10; }
-      if (len > 3000000) { socket.destroy(); return; }
+      if (len > 6500000) { socket.destroy(); return; }
       let mask = null;
       if (masked) { if (buf.length < off + 4) return; mask = buf.subarray(off, off + 4); off += 4; }
       if (buf.length < off + len) return;
@@ -525,10 +556,13 @@ server.on('upgrade', (req, socket) => {
   attachWs(socket);
 });
 setInterval(() => { for (const c of clients) sendFrame(c.socket, 0x9, Buffer.alloc(0)); }, 25000).unref();
-server.listen(PORT, HOST, () => {
-  console.log('EmberChat listening on port ' + PORT);
-  console.log('  This computer:   http://localhost:' + PORT);
-  for (const list of Object.values(os.networkInterfaces()))
-    for (const i of list || []) if (i.family === 'IPv4' && !i.internal) console.log('  Same Wi-Fi:      http://' + i.address + ':' + PORT);
-  console.log('  Other WiFis:     deploy to Render/Railway/Fly (see README) then share the https:// link.');
-});
+function startServer() {
+  server.listen(PORT, HOST, () => {
+    console.log('EmberChat listening on port ' + PORT + (pgPool ? ' [Postgres storage]' : ' [data.json storage]'));
+    console.log('  This computer:   http://localhost:' + PORT);
+    for (const list of Object.values(os.networkInterfaces()))
+      for (const i of list || []) if (i.family === 'IPv4' && !i.internal) console.log('  Same Wi-Fi:      http://' + i.address + ':' + PORT);
+    console.log('  Other WiFis:     deploy to Render/Railway/Fly (see README) then share the https:// link.');
+  });
+}
+initState().then(startServer).catch((e) => { console.error('[db] init failed, starting with local data.json:', e.message); startServer(); });

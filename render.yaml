@@ -3,6 +3,6 @@ services:
     name: emberchat
     plan: free
     env: node
-    buildCommand: ""
+    buildCommand: "npm install"
     startCommand: node server.js
     healthCheckPath: /
