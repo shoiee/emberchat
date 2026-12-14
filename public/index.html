@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>EmberChat</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- LOGIN -->
+<div id="login">
+  <form class="login-card" id="loginForm">
+    <div class="logo">🔥</div>
+    <h1>EmberChat</h1>
+    <p>Servers, group chats, DMs &amp; friends — fast, on any device.</p>
+    <label>Choose a username (no password — remember it, it’s your identity)</label>
+    <input id="nameInput" maxlength="24" placeholder="e.g. Alex" autocomplete="off" required>
+    <button class="primary" type="submit">Join EmberChat</button>
+    <p class="hint" id="loginHint">If you pick a name you used before, you’ll get your profile, friends &amp; servers back.</p>
+  </form>
+</div>
+
+<!-- APP -->
+<div id="app" hidden>
+  <!-- Server rail -->
+  <nav id="rail" aria-label="Servers">
+    <div class="rail-home-wrap">
+      <button class="rail-btn home-btn" id="homeBtn" title="Direct Messages &amp; Friends">💬<span class="badge" id="homeBadge" hidden></span></button>
+    </div>
+    <div class="rail-sep"></div>
+    <div id="serverRail"></div>
+    <button class="rail-btn add-btn" id="addServerBtn" title="Add a server">+</button>
+  </nav>
+
+  <!-- Sidebar (changes: server channels/members, or home friends/DMs) -->
+  <aside id="sidebar">
+    <div id="sideTop"></div>
+
+    <div id="homePanel" hidden>
+      <div class="side-search"><input id="friendSearch" placeholder="Search friends / DMs…" autocomplete="off"></div>
+      <button class="side-nav" data-friendtab="online">🟢 Online friends</button>
+      <button class="side-nav" data-friendtab="all">👥 All friends <span class="pill" id="friendCount"></span></button>
+      <button class="side-nav" data-friendtab="pending">✉️ Pending <span class="pill danger" id="pendingCount" hidden></span></button>
+      <button class="side-nav" id="addFriendNav">➕ Add friend</button>
+      <div class="section-title">Group chats <button class="mini-btn" id="newGroupBtn" title="New group chat">+</button></div>
+      <ul id="groupList" class="list"></ul>
+      <div class="section-title">Direct messages</div>
+      <ul id="dmList" class="list"></ul>
+    </div>
+
+    <div id="serverPanel" hidden>
+      <div class="section-title" id="serverChannelsTitle">TEXT CHANNELS <button class="mini-btn" id="newChannelBtn" title="New channel">+</button></div>
+      <ul id="channelList" class="list"></ul>
+      <div class="section-title">Server members</div>
+      <ul id="memberList" class="list"></ul>
+      <button class="side-nav subtle" id="leaveServerBtn">Leave server</button>
+    </div>
+
+    <div id="meBar">
+      <button id="meProfileBtn" class="me-profile"></button>
+      <div class="me-actions">
+        <button id="themeBtn" title="Theme">🎨</button>
+        <button id="settingsBtn" title="Settings / Edit profile">⚙️</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main chat -->
+  <main id="main">
+    <header id="chatHeader">
+      <button id="menuBtn" type="button" aria-label="Menu">☰</button>
+      <div class="chat-heading"><h2 id="chatTitle">Pick a chat</h2><p id="chatSub"></p></div>
+      <div class="header-actions" id="headerActions"></div>
+    </header>
+
+    <div id="friendsView" hidden>
+      <div class="friends-tabs" id="friendsTabs">
+        <button data-friendtab="online" class="active">Online</button>
+        <button data-friendtab="all">All</button>
+        <button data-friendtab="pending">Pending <span class="pill danger" id="pendingCount2" hidden></span></button>
+        <button data-friendtab="add" class="add-tab">Add Friend</button>
+      </div>
+      <div id="addFriendBox" hidden>
+        <form id="addFriendForm"><input id="addFriendInput" maxlength="24" placeholder="Enter a username (they must have joined once)" autocomplete="off"><button class="primary" type="submit">Send friend request</button></form>
+        <p class="hint">Example: if Maya joined as <b>Maya</b>, type <b>Maya</b> here.</p>
+      </div>
+      <ul id="friendsList" class="friends-list"></ul>
+      <p class="hint" id="friendsHint"></p>
+    </div>
+
+    <div id="chatView">
+      <div id="messages" role="log" aria-live="polite"></div>
+      <div id="typingBar"></div>
+      <form id="sendForm">
+        <button type="button" id="emojiBtn" title="Emoji">😀</button>
+        <input id="msgInput" maxlength="2000" placeholder="Message…" autocomplete="off">
+        <button class="primary send-btn" type="submit">Send ↑</button>
+      </form>
+      <div id="emojiPicker" hidden></div>
+    </div>
+  </main>
+</div>
+
+<!-- PROFILE POPUP -->
+<div id="profilePopup" class="overlay" hidden>
+  <div class="profile-card" id="profileCard"></div>
+</div>
+
+<!-- SETTINGS -->
+<div id="settingsModal" class="overlay" hidden>
+  <div class="modal wide">
+    <button class="close-x" data-close="settingsModal">✕</button>
+    <h2>⚙️ Settings</h2>
+    <div class="settings-grid">
+      <div class="settings-form">
+        <h3>My Profile</h3>
+        <label>Display name (name customization)</label>
+        <input id="setDisplayName" maxlength="32" autocomplete="off">
+        <label>Username <span class="hint">(can’t change — it’s how friends find you)</span></label>
+        <input id="setUsername" disabled>
+        <label>Status</label>
+        <select id="setStatus"><option value="online">🟢 Online</option><option value="idle">🌙 Idle</option><option value="dnd">⛔ Do not disturb</option><option value="offline">⚫ Invisible</option></select>
+        <label>Bio</label>
+        <input id="setBio" maxlength="160" placeholder="Tell people about you…" autocomplete="off">
+        <label>Profile picture</label>
+        <div class="row">
+          <input type="file" id="avatarFile" accept="image/*" hidden>
+          <button type="button" id="uploadAvatarBtn">📷 Upload picture</button>
+          <button type="button" id="removeAvatarBtn">Remove</button>
+        </div>
+        <p class="hint">Auto-resized on your device before uploading — stays fast.</p>
+        <label>Profile decoration</label>
+        <div id="decorationPicker" class="picker-row"></div>
+        <label>Profile banner</label>
+        <div id="bannerPicker" class="picker-row"></div>
+        <button class="primary" id="saveProfileBtn" type="button">Save profile</button>
+      </div>
+      <div>
+        <h3>Preview</h3>
+        <div id="previewCard"></div>
+        <h3>Theme (your screen only)</h3>
+        <div id="themePicker" class="theme-grid"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- CREATE SERVER -->
+<div id="serverModal" class="overlay" hidden>
+  <div class="modal">
+    <button class="close-x" data-close="serverModal">✕</button>
+    <h2>Create your server</h2>
+    <p class="hint">A server has text channels where members can all chat (like Discord).</p>
+    <label>Server name</label><input id="newServerName" maxlength="48" placeholder="My Awesome Server" autocomplete="off">
+    <label>Server icon emoji</label>
+    <div class="row"><input id="newServerEmoji" maxlength="8" value="🔥" style="width:80px;text-align:center"><div id="emojiChoices"></div></div>
+    <label>Icon colour</label><div id="colorChoices" class="picker-row"></div>
+    <button class="primary" id="createServerBtn">Create server</button>
+    <hr>
+    <h3>Or join an existing server</h3>
+    <ul id="joinServerList" class="list"></ul>
+  </div>
+</div>
+
+<!-- NEW CHANNEL -->
+<div id="channelModal" class="overlay" hidden>
+  <div class="modal">
+    <button class="close-x" data-close="channelModal">✕</button>
+    <h2>Create channel</h2>
+    <label>Channel name</label><input id="newChannelName" maxlength="32" placeholder="gaming" autocomplete="off">
+    <button class="primary" id="createChannelBtn">Create channel</button>
+  </div>
+</div>
+
+<!-- GROUP DM -->
+<div id="groupModal" class="overlay" hidden>
+  <div class="modal">
+    <button class="close-x" data-close="groupModal">✕</button>
+    <h2>New group chat</h2>
+    <p class="hint">Pick friends (or anyone online). Group chats are private to members.</p>
+    <label>Group name (optional)</label><input id="newGroupName" maxlength="40" placeholder="Squad hangout" autocomplete="off">
+    <div id="groupMemberPick" class="check-list"></div>
+    <button class="primary" id="createGroupBtn">Create group chat</button>
+  </div>
+</div>
+
+<div id="toasts"></div>
+<script src="app.js"></script>
+</body>
+</html>
