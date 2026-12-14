@@ -45,8 +45,18 @@ function verifyPw(p, pw) {
   const h = Buffer.from(hashPw(pw, p.pwSalt), 'hex'), o = Buffer.from(p.pwHash, 'hex');
   return h.length === o.length && crypto.timingSafeEqual(h, o);
 }
-function makeSession(lower) { const t = crypto.randomBytes(32).toString('hex'); sessions.set(t, { u: lower, exp: Date.now() + 30 * 24 * 3600e3 }); return t; }
-function sessionUser(token) { const s = sessions.get(token); if (!s) return null; if (s.exp < Date.now()) { sessions.delete(token); return null; } return s.u; }
+// Sessions are stored HASHED (sha256 of the token) and persisted in data.json,
+// so a server restart / spin-down does NOT log everyone out — devices stay signed in.
+const tokenHash = (t) => crypto.createHash('sha256').update(String(t || '')).digest('hex');
+function makeSession(lower) { const t = crypto.randomBytes(32).toString('hex'); sessions.set(tokenHash(t), { u: lower, exp: Date.now() + 30 * 24 * 3600e3 }); return t; }
+function sessionUser(token) {
+  if (!token) return null;
+  const h = tokenHash(token), s = sessions.get(h);
+  if (!s) return null;
+  if (s.exp < Date.now()) { sessions.delete(h); return null; }
+  return s.u;
+}
+function revokeUserSessions(lower) { for (const [h, s] of sessions) if (s.u === lower) sessions.delete(h); }
 const loginAttempts = new Map();
 function rateLimited(key) { const now = Date.now(), a = (loginAttempts.get(key) || []).filter(t => now - t < 60000); loginAttempts.set(key, a); return a.length >= 8; }
 function noteFail(key) { const a = loginAttempts.get(key) || []; a.push(Date.now()); loginAttempts.set(key, a); }
@@ -68,6 +78,7 @@ function loadData() {
     for (const p of d.pending || []) pending.add(p);
     for (const b of d.banned || []) banned.add(String(b).toLowerCase());
     for (const [u, exp] of Object.entries(d.timeouts || {})) if (+exp > Date.now()) timeouts.set(u.toLowerCase(), +exp);
+    for (const s of d.sessions || []) if (s && s.h && s.u && +s.exp > Date.now()) sessions.set(s.h, { u: s.u, exp: +s.exp });
     for (const s of d.servers || []) {
       msgSeq = Math.max(msgSeq, s._msgSeq || 0);
       const hist = new Map();
@@ -98,6 +109,7 @@ function scheduleSave() {
       const data = {
         profiles: [...profiles.values()], pending: [...pending],
         banned: [...banned], timeouts: Object.fromEntries(timeouts),
+        sessions: [...sessions.entries()].filter(([, s]) => s.exp > Date.now()).map(([h, s]) => ({ h, u: s.u, exp: s.exp })),
         friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
         servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
         groups: [...groups.values()].map(g => ({ id: g.id, name: g.name, members: [...g.members], history: g.history })),
@@ -230,14 +242,14 @@ function handleWsMessage(client, text) {
   if (msg.type === 'hello') { // reconnect with a session token
     const lower = sessionUser(msg.token || '');
     if (!lower || !getProfile(lower)) return err('Session expired — please log in again.');
-    if (banned.has(lower)) { sessions.delete(msg.token); return err('🚫 This account is banned from EmberChat.'); }
+    if (banned.has(lower)) { sessions.delete(tokenHash(msg.token)); return err('🚫 This account is banned from EmberChat.'); }
     client.username = getProfile(lower).username;
     servers.get('home').members.add(lower);
     send(snapshotFor(client, msg.token));
     broadcastPresence();
     return;
   }
-  if (msg.type === 'logout') { if (msg.token) sessions.delete(msg.token); return; }
+  if (msg.type === 'logout') { if (msg.token) sessions.delete(tokenHash(msg.token)); return; }
   if (!client.username) return err('Please log in first.');
   const me = client.username, myLower = me.toLowerCase();
 
@@ -357,7 +369,7 @@ function handleWsMessage(client, text) {
       if (!target) return err('User not found.');
       if (tLower === myLower) return err("You can't moderate yourself.");
       if (isAdminLower(tLower)) return err('That user is an admin.');
-      const revokeSessions = () => { for (const [tok, s] of sessions) if (s.u === tLower) sessions.delete(tok); };
+      const revokeSessions = () => revokeUserSessions(tLower);
       const disconnect = (type) => { revokeSessions(); for (const c of clientsOf(tLower)) { c.send({ type, message: type === 'banned' ? '🚫 You were banned by the owner.' : '⚠️ You were disconnected by the owner.' }); try { c.socket.destroy(); } catch {} } };
       if (msg.action === 'ban') {
         banned.add(tLower); timeouts.delete(tLower); disconnect('banned');
