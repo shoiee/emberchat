@@ -161,6 +161,39 @@ function handle(m) {
     case 'openServer': openServer(m.serverId, m.channelId); break;
     case 'openGroup': openGroup(m.groupId); break;
     case 'messageDeleted': onMessageDeleted(m); break;
+    case 'messagesPurged': {
+      const ids = new Set(m.ids || []);
+      const dropAll = (arr) => { if (!Array.isArray(arr)) return; for (let i = arr.length - 1; i >= 0; i--) if (ids.has(arr[i].id)) arr.splice(i, 1); };
+      for (const s of servers) for (const arr of Object.values(s.history || {})) dropAll(arr);
+      for (const g of groups) dropAll(g.messages);
+      for (const arr of Object.values(dms)) dropAll(arr);
+      for (const id of ids) document.querySelectorAll(`[data-mid="${id}"]`).forEach(n => n.remove());
+      break;
+    }
+    case 'accountDeleted': {
+      const lower = escLower(m.username);
+      profiles.delete(lower);
+      online.delete(m.username);
+      delete dms[lower];
+      friendData.friends = friendData.friends.filter(f => escLower(f.username) !== lower);
+      friendData.pendingIn = friendData.pendingIn.filter(f => escLower(f.username) !== lower);
+      friendData.pendingOut = friendData.pendingOut.filter(f => escLower(f.username) !== lower);
+      const scrub = (arr) => { if (Array.isArray(arr)) for (let i = arr.length - 1; i >= 0; i--) if (arr[i].from === m.username) arr.splice(i, 1); };
+      for (const s of servers) { s.members = (s.members || []).filter(x => escLower(x.username || x) !== lower); for (const arr of Object.values(s.history || {})) scrub(arr); }
+      groups = groups.filter(g => { g.members = (g.members || []).filter(x => escLower(x.username || x) !== lower); scrub(g.messages); return g.members.length > 0; });
+      for (const arr of Object.values(dms)) scrub(arr);
+      document.querySelectorAll('.msg').forEach(n => { /* nodes for deleted messages are re-rendered below */ });
+      if (m.self) {
+        toast('Your account was deleted. 🗑', true);
+        localStorage.removeItem('ember_token');
+        setTimeout(() => location.reload(), 900);
+      } else {
+        refreshLists();
+        if (view.kind === 'dm' && escLower(view.user) === lower) openFriends('online');
+        else if (view.kind !== 'friends') renderMessages();
+      }
+      break;
+    }
     case 'typing': showTyping(m); break;
   }
 }
@@ -498,11 +531,26 @@ function handleSlashCommand(text) {
   const cmd = (sp === -1 ? body : body.slice(0, sp)).toLowerCase();
   const rest = sp === -1 ? '' : body.slice(sp).trim();
   if (cmd === 'help') {
-    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
+    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name · /purge 93 · /deleteaccount @user name — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
     return true;
   }
-  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick'].includes(cmd)) return false;
+  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick', 'purge', 'deleteaccount'].includes(cmd)) return false;
   if (!me || !me.admin) { toast('Only the owner (Sho) can use mod commands. 🛡️', true); return true; }
+  if (cmd === 'purge') {
+    const count = Math.floor(+rest);
+    if (!rest || !Number.isFinite(count) || count < 1 || count > 500) { toast('Usage: /purge 93 — deletes the last 93 messages in this chat (1–500).', true); return true; }
+    if (view.kind === 'server') send({ type: 'purgeMessages', scope: 'server', serverId: view.serverId, channelId: view.channelId, count });
+    else if (view.kind === 'dm') send({ type: 'purgeMessages', scope: 'dm', to: view.user, count });
+    else if (view.kind === 'group') send({ type: 'purgeMessages', scope: 'group', groupId: view.id, count });
+    else toast('Open a chat first, then /purge.', true);
+    return true;
+  }
+  if (cmd === 'deleteaccount') {
+    const username = rest.replace(/^@/, '').trim();
+    if (!username) { toast('Usage: /deleteaccount @username', true); return true; }
+    if (confirm('🗑 Permanently delete the account "' + username + '"? Their profile, friends, and messages will be erased. This cannot be undone.')) send({ type: 'deleteAccount', username });
+    return true;
+  }
   if (cmd === 'timeout') {
     const m = rest.match(/^(.*?)\s+(\S+)$/);
     const username = m ? m[1].trim().replace(/^@/, '') : '';
@@ -587,8 +635,8 @@ function messageNode(m, prev) {
     body.appendChild(img);
   }
   row.appendChild(body);
-  if (mine) {
-    const del = el('button', 'del', '🗑 Delete');
+  if (mine || me?.admin) { // delete your own message — or anyone's, if you're the owner
+    const del = el('button', 'del', mine ? '🗑 Delete' : '🛡️ Delete');
     del.addEventListener('click', () => {
       const base = { type: 'deleteMessage', messageId: m.id };
       if (view.kind === 'server') send({ ...base, scope: 'server', serverId: view.serverId, channelId: view.channelId });
@@ -800,6 +848,12 @@ $('#changePwBtn').addEventListener('click', () => {
   if (np.length < 6) return toast('New password must be at least 6 characters.', true);
   send({ type: 'changePassword', currentPassword: cur, newPassword: np });
   $('#currentPwInput').value = ''; $('#newPwInput').value = '';
+});
+$('#deleteAccountBtn').addEventListener('click', () => {
+  if (!me) return;
+  if (confirm('🗑 Permanently delete your EmberChat account?\n\nYour profile, friends, and messages will be erased. This cannot be undone.')) {
+    send({ type: 'deleteAccount', username: me.username });
+  }
 });
 $('#homeBtn').addEventListener('click', () => openFriends(friendTab));
 document.querySelectorAll('#homePanel .side-nav[data-friendtab]').forEach(b => b.addEventListener('click', () => openFriends(b.dataset.friendtab)));
