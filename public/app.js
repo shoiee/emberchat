@@ -29,10 +29,16 @@ let typingTimers = {};
 let friendTab = 'online';
 let draftProfile = null;       // settings draft
 let pickedServerColor = SERVER_COLORS[0];
+let modState = { banned: [], timeouts: {} }; // {banned:[username], timeouts:{lower:{username,expires}}}
+let pendingImage = null;       // dataURL attached to the next message
+const isBannedUser = (u) => modState.banned.some(x => escLower(x) === escLower(u));
+const timeoutLeft = (u) => { const t = modState.timeouts[escLower(u)]; return t ? Math.max(0, t.expires - Date.now()) : 0; };
 
 function profileOf(username) { return profiles.get(escLower(username)) || { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', color: 200 }; }
 function displayName(username) { return profileOf(username).displayName || username; }
 function statusLabel(p) {
+  if (isBannedUser(p.username)) return '🚫 Banned';
+  if (timeoutLeft(p.username) > 0) return '⏱ Timed out';
   if (!online.has(p.username)) return 'Offline';
   return p.status === 'idle' ? 'Idle' : p.status === 'dnd' ? 'Do not disturb' : p.status === 'offline' ? 'Invisible' : 'Online';
 }
@@ -101,6 +107,17 @@ function handle(m) {
       if (/Session expired/i.test(m.message)) { localStorage.removeItem('ember_token'); if (me) location.reload(); }
       break;
     case 'toast': toast(m.message); break;
+    case 'mods':
+      modState = { banned: m.banned || [], timeouts: m.timeouts || {} };
+      if (me) renderMeBar();
+      refreshLists();
+      break;
+    case 'banned':
+    case 'kicked':
+      toast(m.message || 'Disconnected by the owner.', true);
+      localStorage.removeItem('ember_token');
+      setTimeout(() => location.reload(), 900);
+      break;
     case 'snapshot': onSnapshot(m); break;
     case 'snapshotProfile': if (me) { me = m.profile; renderMeBar(); } break;
     case 'profile': {
@@ -155,6 +172,7 @@ function onSnapshot(m) {
   servers = m.servers || []; allServers = m.allServers || [];
   groups = m.groups || []; dms = m.dms || {};
   if (m.friends) friendData = { friends: m.friends.friends || [], pendingIn: m.friends.pendingIn || [], pendingOut: m.friends.pendingOut || [] };
+  if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {} };
   const savedTheme = localStorage.getItem('ember_theme');
   applyTheme(savedTheme || me.theme || 'galaxy');
   $('#login').hidden = true; $('#app').hidden = false;
@@ -270,6 +288,7 @@ function renderMeBar() {
   mid.appendChild(el('div', 'uname', me.displayName || me.username));
   mid.appendChild(el('div', 'ustatus', statusLabel(me)));
   btn.appendChild(mid);
+  const mb = $('#modBtn'); if (mb) mb.hidden = !me.admin;
 }
 function refreshLists() { renderRail(); renderSidebar(); }
 function renderAll() { renderSidebar(); renderMain(); renderFriendsHeaderCounts(); }
@@ -380,6 +399,152 @@ function renderMessages() {
   box.scrollTop = box.scrollHeight;
 }
 function renderMessagesAuthors() { /* display names resolve live on re-render; cheap full re-render only on profile change */ if (view.kind !== 'friends') renderMessages(); }
+
+// ---------- images & GIFs ----------
+function extractImageUrl(text) {
+  if (!text) return null;
+  const m = text.match(/https?:\/\/[^\s]+/i); if (!m) return null;
+  const u = m[0].replace(/[)]+$/, '');
+  return /\.(gif|png|jpe?g|webp)(\?.*)?$/i.test(u) ? u : null;
+}
+function readFileDataURL(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
+async function processImageFile(file) {
+  if (!file || !file.type.startsWith('image/')) return toast('That is not an image.', true);
+  if (file.type === 'image/gif') { // keep the animation, just cap the size
+    if (file.size > 290000) return toast('GIF too large — pick one under ~280KB (like Discord compresses).', true);
+    pendingImage = await readFileDataURL(file); showAttachPreview(); return;
+  }
+  try {
+    const url = URL.createObjectURL(file), img = new Image();
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+    let out = '';
+    for (const [dim, q] of [[1000, .82], [800, .78], [620, .72], [460, .68]]) { // shrink until it fits — keeps chat fast
+      const scale = Math.min(1, dim / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      out = c.toDataURL('image/jpeg', q);
+      if (out.length < 285000) break;
+    }
+    URL.revokeObjectURL(url);
+    if (out.length >= 290000) return toast('Image too large even after compressing — try a smaller one.', true);
+    pendingImage = out; showAttachPreview();
+  } catch { toast('Could not read that image.', true); }
+}
+function showAttachPreview() {
+  const box = $('#attachPreview'); if (!box) return;
+  box.innerHTML = ''; box.hidden = !pendingImage;
+  if (!pendingImage) return;
+  const img = el('img', 'thumb'); img.src = pendingImage; box.appendChild(img);
+  box.appendChild(el('span', 'hint', 'Attached — add a caption or press Send'));
+  const b = el('button', '', '✕ Remove');
+  b.addEventListener('click', () => { pendingImage = null; showAttachPreview(); const f = $('#imageFile'); if (f) f.value = ''; });
+  box.appendChild(b);
+}
+async function loadGifs(q) { // backed by our server's /gifsearch (Tenor search, no API key needed)
+  const box = $('#gifResults'); if (!box) return;
+  box.innerHTML = ''; box.appendChild(el('p', 'hint', q ? 'Searching Tenor…' : 'Loading GIFs…'));
+  try {
+    const r = await fetch('/gifsearch?q=' + encodeURIComponent(q || 'funny'));
+    if (!r.ok) throw new Error('bad status');
+    const gifs = (await r.json()).gifs || [];
+    box.innerHTML = '';
+    if (!gifs.length) { box.appendChild(el('p', 'hint', 'No GIFs found — try another search, or paste a GIF link in chat.')); return; }
+    for (const url of gifs) {
+      const img = el('img'); img.src = url; img.alt = 'GIF'; img.loading = 'lazy';
+      img.addEventListener('click', () => {
+        if (view.kind === 'friends' || view.kind === 'home') return toast('Open a chat first, then pick a GIF.', true);
+        pendingImage = url; showAttachPreview(); $('#gifPicker').hidden = true; $('#msgInput').focus();
+      });
+      box.appendChild(img);
+    }
+  } catch {
+    box.innerHTML = '';
+    box.appendChild(el('p', 'hint', 'GIF search is unavailable right now 😢 You can still paste a GIF link (e.g. from tenor.com) straight into chat and it will play.'));
+  }
+}
+
+// ---------- mod panel (owner only; server enforces) ----------
+function modAct(action, username, minutes) { send({ type: 'modAction', action, username, ...(minutes ? { minutes } : {}) }); }
+// Discord-style slash commands typed in chat: /timeout @user 43m · /ban @user · /unban @user · /untimeout @user · /kick @user · /help
+function parseDuration(s) {
+  if (!s) return null;
+  const str = String(s).toLowerCase().trim();
+  const re = /(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)/g;
+  let total = 0, m, matched = false;
+  while ((m = re.exec(str))) {
+    matched = true;
+    const n = +m[1], u = m[2][0];
+    total += n * (u === 's' ? 1 / 60 : u === 'm' ? 1 : u === 'h' ? 60 : 1440);
+  }
+  if (!matched || str.replace(re, '').trim()) return null;
+  return total > 0 && total <= 43200 ? total : null;
+}
+function handleSlashCommand(text) {
+  const parts = text.slice(1).trim().split(/\s+/);
+  const cmd = (parts[0] || '').toLowerCase();
+  if (cmd === 'help') {
+    toast('⌨️ Commands: /timeout @user 43m · /untimeout @user · /ban @user · /unban @user · /kick @user — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
+    return true;
+  }
+  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick'].includes(cmd)) return false;
+  if (!me || !me.admin) { toast('Only the owner (Sho) can use mod commands. 🛡️', true); return true; }
+  const username = (parts[1] || '').replace(/^@/, '');
+  if (!username) { toast('Usage: /' + cmd + ' @username' + (cmd === 'timeout' ? ' 43m' : ''), true); return true; }
+  if (cmd === 'timeout') {
+    const mins = parseDuration(parts[2]);
+    if (mins == null) { toast('Give a duration like 43m, 1h or 90s — e.g. /timeout @' + username + ' 43m', true); return true; }
+    modAct('timeout', username, mins);
+  } else modAct(cmd, username);
+  return true;
+}
+function openModPanel() {
+  if (!me || !me.admin) return toast('Mod panel is owner-only. 🛡️', true);
+  renderModList(); $('#modModal').hidden = false;
+}
+function renderModList() {
+  const ul = $('#modUserList'); if (!ul) return;
+  ul.innerHTML = '';
+  const q = escLower($('#modSearch')?.value || '');
+  $('#modStatusLine').textContent = '🚫 Banned: ' + (modState.banned.join(', ') || 'none') + ' · ⏱ Timed out: ' + (Object.values(modState.timeouts).map(t => t.username).join(', ') || 'none');
+  const users = [...profiles.values()].sort((a, b) => ((b.admin ? 1 : 0) - (a.admin ? 1 : 0)) || a.username.localeCompare(b.username));
+  for (const p of users) {
+    if (q && !escLower(p.username + ' ' + p.displayName).includes(q)) continue;
+    const li = el('li', 'friend-row');
+    li.appendChild(makeAvatar(p.username, 42));
+    const info = el('div', 'info');
+    const un = el('div', 'uname', p.displayName || p.username);
+    if (p.admin) un.appendChild(el('span', 'tag-owner', '👑 OWNER'));
+    else if (isBannedUser(p.username)) un.appendChild(el('span', 'tag-banned', 'BANNED'));
+    else if (timeoutLeft(p.username) > 0) un.appendChild(el('span', 'tag-timeout', '⏱ ' + Math.ceil(timeoutLeft(p.username) / 60000) + 'm LEFT'));
+    info.appendChild(un);
+    info.appendChild(el('div', 'ustatus', '@' + p.username + ' • ' + statusLabel(p)));
+    li.appendChild(info);
+    if (!p.admin) {
+      const acts = el('div', 'mod-acts');
+      const bannedNow = isBannedUser(p.username);
+      const banBtn = el('button', bannedNow ? '' : 'danger', bannedNow ? 'Unban' : '🚫 Ban');
+      banBtn.addEventListener('click', () => { if (bannedNow) modAct('unban', p.username); else if (confirm('Ban ' + p.username + '? They cannot log in until you unban them.')) modAct('ban', p.username); });
+      acts.appendChild(banBtn);
+      if (timeoutLeft(p.username) > 0) {
+        const u = el('button', '', 'Remove timeout');
+        u.addEventListener('click', () => modAct('untimeout', p.username));
+        acts.appendChild(u);
+      } else {
+        for (const mins of [10, 60, 1440]) {
+          const b = el('button', '', mins === 10 ? '⏱ 10m' : mins === 60 ? '⏱ 1h' : '⏱ 1d');
+          b.addEventListener('click', () => modAct('timeout', p.username, mins));
+          acts.appendChild(b);
+        }
+      }
+      const kick = el('button', '', 'Kick');
+      kick.addEventListener('click', () => modAct('kick', p.username));
+      acts.appendChild(kick);
+      li.appendChild(acts);
+    }
+    ul.appendChild(li);
+  }
+}
 function messageNode(m, prev) {
   const p = profileOf(m.from);
   const mine = me && escLower(m.from) === escLower(me.username);
@@ -394,7 +559,15 @@ function messageNode(m, prev) {
   meta.appendChild(author);
   meta.appendChild(el('time', '', fmtTime(m.ts)));
   body.appendChild(meta);
-  body.appendChild(el('div', 'text', m.text));
+  const imgUrl = m.image || extractImageUrl(m.text);
+  if (m.text && m.text.trim() !== imgUrl) body.appendChild(el('div', 'text', m.text));
+  if (imgUrl) {
+    const img = el('img', 'msg-image');
+    img.src = imgUrl; img.alt = 'shared image'; img.loading = 'lazy';
+    img.addEventListener('click', () => { $('#imgOverlayImg').src = imgUrl; $('#imgOverlay').hidden = false; });
+    img.addEventListener('error', () => img.remove());
+    body.appendChild(img);
+  }
   row.appendChild(body);
   if (mine) {
     const del = el('button', 'del', '🗑 Delete');
@@ -439,6 +612,7 @@ function openProfile(username) {
     const msg = el('button', 'btn-accent', '💬 Message'); msg.addEventListener('click', () => { closeOverlay('profilePopup'); openDM(username); }); acts.appendChild(msg);
     if (!isFriend) { const add = el('button', 'btn-ghost', '+ Add friend'); add.addEventListener('click', () => send({ type: 'friendRequest', to: username })); acts.appendChild(add); }
     else { const rem = el('button', 'btn-ghost', 'Remove friend'); rem.addEventListener('click', () => { if (confirm('Remove friend?')) { send({ type: 'friendRemove', username }); closeOverlay('profilePopup'); } }); acts.appendChild(rem); }
+    if (me.admin && !p.admin) acts.appendChild(el('span', 'hint', '⌨️ Mod: /timeout @' + username + ' 43m · /ban @' + username));
   } else {
     const edit = el('button', 'btn-accent', '✏️ Edit profile'); edit.addEventListener('click', () => { closeOverlay('profilePopup'); openSettings(); }); acts.appendChild(edit);
   }
@@ -624,13 +798,45 @@ $('#addFriendForm').addEventListener('submit', (e) => {
 });
 $('#sendForm').addEventListener('submit', (e) => {
   e.preventDefault();
-  const inp = $('#msgInput'); const text = inp.value.trim(); if (!text) return;
-  if (view.kind === 'server') send({ type: 'sendMessage', scope: 'server', serverId: view.serverId, channelId: view.channelId, text });
-  else if (view.kind === 'dm') send({ type: 'sendMessage', scope: 'dm', to: view.user, text });
-  else if (view.kind === 'group') send({ type: 'sendMessage', scope: 'group', groupId: view.id, text });
+  const inp = $('#msgInput'); const text = inp.value.trim();
+  if (!text && !pendingImage) return;
+  if (!pendingImage && text.startsWith('/') && handleSlashCommand(text)) { inp.value = ''; inp.focus(); return; }
+  const payload = { type: 'sendMessage', text };
+  if (pendingImage) payload.image = pendingImage;
+  if (view.kind === 'server') send({ ...payload, scope: 'server', serverId: view.serverId, channelId: view.channelId });
+  else if (view.kind === 'dm') send({ ...payload, scope: 'dm', to: view.user });
+  else if (view.kind === 'group') send({ ...payload, scope: 'group', groupId: view.id });
   else return;
+  pendingImage = null; showAttachPreview();
+  const f = $('#imageFile'); if (f) f.value = '';
   inp.value = ''; inp.focus();
 });
+$('#imageBtn').addEventListener('click', () => $('#imageFile').click());
+$('#imageFile').addEventListener('change', (e) => { processImageFile(e.target.files[0]); });
+const chatViewEl = $('#chatView');
+chatViewEl.addEventListener('dragover', (e) => e.preventDefault());
+chatViewEl.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const file = [...(e.dataTransfer?.files || [])].find(f => f.type.startsWith('image/'));
+  if (file) processImageFile(file);
+});
+document.addEventListener('paste', (e) => {
+  if ($('#app').hidden || view.kind === 'friends' || view.kind === 'home') return;
+  const file = [...(e.clipboardData?.files || [])].find(f => f.type.startsWith('image/'));
+  if (file) { e.preventDefault(); processImageFile(file); }
+});
+$('#imgOverlay').addEventListener('click', () => { $('#imgOverlay').hidden = true; });
+let gifTimer = null, gifLoaded = false;
+$('#gifBtn').addEventListener('click', () => {
+  const p = $('#gifPicker'); p.hidden = !p.hidden;
+  if (!p.hidden) { $('#emojiPicker').hidden = true; if (!gifLoaded) { gifLoaded = true; loadGifs(''); } setTimeout(() => $('#gifSearch').focus(), 50); }
+});
+$('#gifCloseBtn').addEventListener('click', () => { $('#gifPicker').hidden = true; });
+$('#gifSearch').addEventListener('input', (e) => {
+  clearTimeout(gifTimer);
+  gifTimer = setTimeout(() => loadGifs(e.target.value.trim()), 450);
+});
+// (no mod panel — moderation is done with chat slash commands, see handleSlashCommand)
 $('#msgInput').addEventListener('input', maybeSendTyping);
 $('#emojiBtn').addEventListener('click', () => {
   const p = $('#emojiPicker'); p.hidden = !p.hidden;

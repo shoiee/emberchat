@@ -103,12 +103,24 @@
     <div id="chatView">
       <div id="messages" role="log" aria-live="polite"></div>
       <div id="typingBar"></div>
+      <div id="attachPreview" hidden></div>
       <form id="sendForm">
         <button type="button" id="emojiBtn" title="Emoji">😀</button>
-        <input id="msgInput" maxlength="2000" placeholder="Message…" autocomplete="off">
+        <button type="button" id="imageBtn" title="Send an image (or paste / drag one in)">🖼️</button>
+        <button type="button" id="gifBtn" title="GIF picker">GIF</button>
+        <input type="file" id="imageFile" accept="image/*" hidden>
+        <input id="msgInput" maxlength="2000" placeholder="Message… (paste an image or GIF link too)" autocomplete="off">
         <button class="primary send-btn" type="submit">Send ↑</button>
       </form>
       <div id="emojiPicker" hidden></div>
+      <div id="gifPicker" hidden>
+        <div class="gif-head">
+          <input id="gifSearch" placeholder="Search GIFs… (e.g. cat, fire, hype)" autocomplete="off">
+          <button type="button" id="gifCloseBtn" title="Close">✕</button>
+        </div>
+        <div id="gifResults"><p class="hint">Pick a GIF to send it 🚀</p></div>
+        <p class="hint gif-powered">GIFs by Tenor · or just paste any GIF/image link in chat</p>
+      </div>
     </div>
   </main>
 </div>
@@ -200,6 +212,13 @@
     <div id="groupMemberPick" class="check-list"></div>
     <button class="primary" id="createGroupBtn">Create group chat</button>
   </div>
+</div>
+
+<!-- Mod actions are chat slash commands (owner only, server-enforced): /timeout @user 43m · /ban @user -->
+
+<!-- IMAGE LIGHTBOX -->
+<div id="imgOverlay" class="overlay" hidden>
+  <img id="imgOverlayImg" alt="Full size image">
 </div>
 
 <div id="toasts"></div>
