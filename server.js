@@ -25,12 +25,26 @@ const dmHistory = new Map();  // "a|b" sorted lower -> []
 const friends = new Map();    // lower -> Set(lower)
 const pending = new Set();    // "fromLower|toLower"
 const DECORATIONS = ['none', 'gold', 'rainbow', 'fire', 'ice', 'sparkles', 'hearts', 'crown'];
-const BANNERS = ['none', 'sunset', 'ocean', 'purple', 'forest', 'mono'];
+const BANNERS = ['none', 'galaxy', 'sunset', 'ocean', 'purple', 'forest', 'mono'];
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
 
 function defaultProfile(username) {
-  return { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', theme: 'dark', color: Math.floor(Math.random() * 360) };
+  return { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', theme: 'galaxy', color: Math.floor(Math.random() * 360), pwSalt: null, pwHash: null };
 }
+// ---- password accounts (PBKDF2, Node built-in crypto; hashes never leave the server) ----
+const sessions = new Map(); // token -> {u: lowerUsername, exp}
+function hashPw(pw, salt) { return crypto.pbkdf2Sync(pw, salt, 120000, 32, 'sha256').toString('hex'); }
+function setPassword(p, pw) { p.pwSalt = crypto.randomBytes(16).toString('hex'); p.pwHash = hashPw(pw, p.pwSalt); }
+function verifyPw(p, pw) {
+  if (!p || !p.pwHash || !p.pwSalt || typeof pw !== 'string') return false;
+  const h = Buffer.from(hashPw(pw, p.pwSalt), 'hex'), o = Buffer.from(p.pwHash, 'hex');
+  return h.length === o.length && crypto.timingSafeEqual(h, o);
+}
+function makeSession(lower) { const t = crypto.randomBytes(32).toString('hex'); sessions.set(t, { u: lower, exp: Date.now() + 30 * 24 * 3600e3 }); return t; }
+function sessionUser(token) { const s = sessions.get(token); if (!s) return null; if (s.exp < Date.now()) { sessions.delete(token); return null; } return s.u; }
+const loginAttempts = new Map();
+function rateLimited(key) { const now = Date.now(), a = (loginAttempts.get(key) || []).filter(t => now - t < 60000); loginAttempts.set(key, a); return a.length >= 8; }
+function noteFail(key) { const a = loginAttempts.get(key) || []; a.push(Date.now()); loginAttempts.set(key, a); }
 function getProfile(lower) { return profiles.get(lower); }
 function ensureProfile(username) {
   const lower = username.toLowerCase();
@@ -66,7 +80,7 @@ function loadData() {
   if (!servers.has('home')) {
     const g = { id: 'c' + (++channelSeq), name: 'general', topic: 'Welcome!' };
     const a = { id: 'c' + (++channelSeq), name: 'announcements', topic: '' };
-    servers.set('home', { id: 'home', name: 'Ember HQ', emoji: '🔥', color: '#5865f2', owner: 'system', members: new Set(), channels: [g, a], history: new Map([[g.id, []], [a.id, []]]) });
+    servers.set('home', { id: 'home', name: 'Galaxy HQ', emoji: '🌌', color: '#8b5cf6', owner: 'system', members: new Set(), channels: [g, a], history: new Map([[g.id, []], [a.id, []]]) });
   }
 }
 let saveTimer = null;
@@ -126,7 +140,7 @@ function sendServersTo(lower) {
 }
 function broadcastServers() { for (const c of clients) if (c.username) sendServersTo(c.username.toLowerCase()); }
 
-function snapshotFor(client) {
+function snapshotFor(client, token) {
   const lower = client.username.toLowerCase();
   const srv = [...servers.values()].filter(s => s.members.has(lower)).map(s => ({
     ...serverSummary(s),
@@ -138,7 +152,7 @@ function snapshotFor(client) {
   const profs = {};
   for (const p of profiles.values()) profs[p.username.toLowerCase()] = profileOut(p);
   return {
-    type: 'snapshot', uid: client.id,
+    type: 'snapshot', uid: client.id, ...(token ? { token } : {}),
     profile: profileOut(getProfile(lower)), profiles: profs,
     users: onlineNames(), servers: srv, allServers: [...servers.values()].map(serverSummary),
     groups: grps, dms,
@@ -160,23 +174,57 @@ function handleWsMessage(client, text) {
   const send = client.send;
   const err = (m) => send({ type: 'error', message: m });
 
-  if (msg.type === 'hello') {
+  if (msg.type === 'register' || msg.type === 'login') {
+    if (client.username) return err('Already logged in.');
     const name = clean(msg.username, 24);
-    if (!validUsername(name)) return err('Invalid name — use 2–24 letters/numbers, spaces, _ . -');
+    const pw = typeof msg.password === 'string' ? msg.password : '';
+    if (!validUsername(name)) return err('Invalid username — use 2–24 letters/numbers, spaces, _ . -');
+    if (pw.length > 200) return err('Password is too long.');
+    if (msg.type === 'register' && pw.length < 6) return err('Password must be at least 6 characters.');
     const lower = name.toLowerCase();
-    if (isOnline(lower) && !clientsOf(lower).includes(client)) return err('That name is already online. Pick another (or log out on the other device).');
-    client.username = getProfile(lower) ? getProfile(lower).username : name;
-    ensureProfile(client.username);
+    const key = lower + '|' + (client.socket.remoteAddress || '');
+    if (rateLimited(key)) return err('Too many attempts — wait a minute and try again.');
+    let p = getProfile(lower);
+    if (msg.type === 'register') {
+      if (p && p.pwHash) { noteFail(key); return err('That username is taken. Switch to Log in.'); }
+      if (!p) p = ensureProfile(name); // claiming a pre-auth profile keeps its friends/servers
+      setPassword(p, pw);
+    } else {
+      if (!p || !p.pwHash) return err('No account with that username yet — Sign up first.');
+      if (!verifyPw(p, pw)) { noteFail(key); return err('Wrong password.'); }
+    }
+    loginAttempts.delete(key);
+    client.username = p.username;
     servers.get('home').members.add(lower);
-    send(snapshotFor(client));
+    send(snapshotFor(client, makeSession(lower)));
     broadcastPresence();
     scheduleSave();
     return;
   }
-  if (!client.username) return err('Pick a name first.');
+  if (msg.type === 'hello') { // reconnect with a session token
+    const lower = sessionUser(msg.token || '');
+    if (!lower || !getProfile(lower)) return err('Session expired — please log in again.');
+    client.username = getProfile(lower).username;
+    servers.get('home').members.add(lower);
+    send(snapshotFor(client, msg.token));
+    broadcastPresence();
+    return;
+  }
+  if (msg.type === 'logout') { if (msg.token) sessions.delete(msg.token); return; }
+  if (!client.username) return err('Please log in first.');
   const me = client.username, myLower = me.toLowerCase();
 
   switch (msg.type) {
+    case 'changePassword': {
+      const p = getProfile(myLower); if (!p) return;
+      if (!verifyPw(p, msg.currentPassword || '')) return err('Current password is wrong.');
+      const np = typeof msg.newPassword === 'string' ? msg.newPassword : '';
+      if (np.length < 6) return err('New password must be at least 6 characters.');
+      setPassword(p, np);
+      send({ type: 'toast', message: 'Password changed 🔐' });
+      scheduleSave();
+      break;
+    }
     case 'setProfile': {
       const p = getProfile(myLower); if (!p) return;
       if (typeof msg.displayName === 'string') p.displayName = clean(msg.displayName, 32) || p.username;
@@ -184,7 +232,7 @@ function handleWsMessage(client, text) {
       if (msg.status && STATUSES.includes(msg.status)) p.status = msg.status;
       if (msg.decoration && DECORATIONS.includes(msg.decoration)) p.decoration = msg.decoration;
       if (msg.banner && BANNERS.includes(msg.banner)) p.banner = msg.banner;
-      if (msg.theme && ['dark', 'light', 'purple', 'ocean', 'sunset', 'amoled', 'forest'].includes(msg.theme)) p.theme = msg.theme;
+      if (msg.theme && ['galaxy', 'dark', 'light', 'purple', 'ocean', 'sunset', 'amoled', 'forest'].includes(msg.theme)) p.theme = msg.theme;
       if ('avatar' in msg) {
         if (msg.avatar === null) p.avatar = null;
         else if (typeof msg.avatar === 'string' && msg.avatar.startsWith('data:image/') && msg.avatar.length < 260000) p.avatar = msg.avatar;
@@ -249,7 +297,7 @@ function handleWsMessage(client, text) {
     case 'leaveServer': {
       const s = servers.get(msg.serverId);
       if (s && s.id !== 'home') { s.members.delete(myLower); send(snapshotFor(client)); scheduleSave(); }
-      else if (s && s.id === 'home') err('You can\'t leave Ember HQ.');
+      else if (s && s.id === 'home') err('You can\'t leave Galaxy HQ.');
       break;
     }
     case 'createChannel': {

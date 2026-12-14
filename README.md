@@ -1,8 +1,9 @@
 # 🔥 EmberChat
 
-A Discord-like website: **servers + text channels, group chats, direct messages,
-friending (requests/accept/remove), profile pictures, display-name & bio & status
-customization, 7 themes, and profile decorations/banners** — built to feel instant
+A chat website in its own style (dark **galaxy** default theme, chat bubbles):
+**servers + text channels, group chats, direct messages, friending
+(requests/accept/remove), profile pictures, display-name & bio & status
+customization, 8 themes, and profile decorations/banners** — built to feel instant
 (no frameworks, no external requests, messages append only).
 
 ## Run it (works right away)
@@ -17,9 +18,11 @@ Open:
 - This computer: `http://localhost:3000`
 - Phones/computers **on the same Wi-Fi**: `http://<your-computer-IP>:3000` (printed when it starts)
 
-Each person picks a **username** (no password). That name is their identity:
-profiles, friends, and servers are looked up by it, so using the same name on
-another device brings everything back.
+Each person **signs up with a username + password** (6+ characters). Passwords
+are stored only as PBKDF2 hashes (Node `crypto`, per-user salt) server-side, and
+each device gets a 30-day session token after login — so you're not typing your
+password every visit, and logout / change-password live in the app. Logins are
+rate-limited. Your profile, friends, and servers follow your account to any device.
 
 ## Let people on OTHER WiFis / other networks chat with you
 
@@ -68,9 +71,11 @@ if you don't have it. A domain you own can use a named tunnel instead:
 > Notes:
 > - Free tiers may "sleep" and reset — data is saved to `data.json` next to
 >   `server.js` on your own machine/VPS; on ephemeral hosts it resets on redeploy.
-> - No passwords by design (like the username-only login). Don't treat usernames
->   as secret/private accounts. For a serious public launch, add real auth
->   (e.g. Firebase/Supabase) and rate-limiting.
+> - Auth is built in (hashed passwords + session tokens + login rate-limiting),
+>   but this is still a small self-hosted app — use a password you don't reuse
+>   for banking/email, and note accounts live in `data.json`, so on ephemeral
+>   hosts (Render free) a redeploy resets accounts/chats. Put it on a VPS with
+>   the file on disk (or swap `data.json` for Postgres) to keep everything forever.
 
 ## Features
 
@@ -83,7 +88,8 @@ if you don't have it. A domain you own can use a named tunnel instead:
 | Friending | Home → **Add Friend** (type their username) → they Accept under Pending |
 | Profile pictures | ⚙️ Settings → Upload picture (auto-resized to stay fast) |
 | Name customization | ⚙️ Settings → Display name, bio, status |
-| Themes | 🎨 button / Settings → 7 themes (Dark, Light, Purple, Ocean, Sunset, AMOLED, Forest) |
+| Themes | 🎨 button / Settings → 8 themes (🌌 Galaxy default, Dark, Light, Purple, Ocean, Sunset, AMOLED, Forest) |
+| Accounts | Sign up / Log in on the start screen · 🚪 to log out · 🔐 in Settings to change password |
 | Decorations & banners | ⚙️ Settings → gold/rainbow/fire/ice rings, sparkles, hearts, crown + banner gradients |
 | Typing indicators, delete own messages, emoji picker, unread badges | Built in |
 
