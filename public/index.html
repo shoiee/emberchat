@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="galaxy">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -11,13 +11,23 @@
 <!-- LOGIN -->
 <div id="login">
   <form class="login-card" id="loginForm">
-    <div class="logo">🔥</div>
+    <div class="logo">🌌</div>
     <h1>EmberChat</h1>
     <p>Servers, group chats, DMs &amp; friends — fast, on any device.</p>
-    <label>Choose a username (no password — remember it, it’s your identity)</label>
-    <input id="nameInput" maxlength="24" placeholder="e.g. Alex" autocomplete="off" required>
-    <button class="primary" type="submit">Join EmberChat</button>
-    <p class="hint" id="loginHint">If you pick a name you used before, you’ll get your profile, friends &amp; servers back.</p>
+    <div class="auth-tabs">
+      <button type="button" id="loginTabBtn" class="active">Log in</button>
+      <button type="button" id="signupTabBtn">Sign up</button>
+    </div>
+    <label>Username</label>
+    <input id="nameInput" maxlength="24" placeholder="e.g. Alex" autocomplete="username" required>
+    <label>Password</label>
+    <input id="pwInput" type="password" placeholder="Your password" autocomplete="current-password" required>
+    <div id="confirmRow" hidden>
+      <label>Confirm password</label>
+      <input id="confirmPwInput" type="password" placeholder="Type it again" autocomplete="new-password">
+    </div>
+    <button class="primary" type="submit" id="authSubmitBtn">Log in</button>
+    <p class="hint" id="loginHint">Your username is how friends find you — pick a password (6+ characters) and keep it safe.</p>
   </form>
 </div>
 
@@ -62,6 +72,7 @@
       <div class="me-actions">
         <button id="themeBtn" title="Theme">🎨</button>
         <button id="settingsBtn" title="Settings / Edit profile">⚙️</button>
+        <button id="logoutBtn" title="Log out">🚪</button>
       </div>
     </div>
   </aside>
@@ -135,6 +146,12 @@
         <label>Profile banner</label>
         <div id="bannerPicker" class="picker-row"></div>
         <button class="primary" id="saveProfileBtn" type="button">Save profile</button>
+        <h3 style="margin-top:22px">Change password</h3>
+        <label>Current password</label>
+        <input id="currentPwInput" type="password" autocomplete="current-password">
+        <label>New password (6+ characters)</label>
+        <input id="newPwInput" type="password" autocomplete="new-password">
+        <div class="row" style="margin-top:10px"><button type="button" id="changePwBtn">🔐 Change password</button></div>
       </div>
       <div>
         <h3>Preview</h3>

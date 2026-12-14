@@ -8,8 +8,8 @@ const DECORATIONS = [
   ['none', 'None'], ['gold', '🟡 Gold ring'], ['rainbow', '🌈 Rainbow'], ['fire', '🔥 Fire'],
   ['ice', '❄️ Ice'], ['sparkles', '✨ Sparkles'], ['hearts', '💖 Hearts'], ['crown', '👑 Crown'],
 ];
-const BANNERS = [['none', 'None'], ['sunset', 'Sunset'], ['ocean', 'Ocean'], ['purple', 'Purple'], ['forest', 'Forest'], ['mono', 'Mono']];
-const THEMES = [['dark', 'Dark'], ['light', 'Light'], ['purple', 'Purple'], ['ocean', 'Ocean'], ['sunset', 'Sunset'], ['amoled', 'AMOLED Black'], ['forest', 'Forest']];
+const BANNERS = [['none', 'None'], ['galaxy', '🌌 Galaxy'], ['sunset', 'Sunset'], ['ocean', 'Ocean'], ['purple', 'Purple'], ['forest', 'Forest'], ['mono', 'Mono']];
+const THEMES = [['galaxy', '🌌 Galaxy'], ['dark', 'Dark'], ['light', 'Light'], ['purple', 'Purple'], ['ocean', 'Ocean'], ['sunset', 'Sunset'], ['amoled', 'AMOLED Black'], ['forest', 'Forest']];
 const EMOJIS = ['😀', '😂', '😍', '🤣', '😊', '🙏', '💕', '🔥', '👍', '👀', '🎉', '❤️', '✨', '💯', '😭', '🥹', '😎', '🤔', '👏', '🙌', '💀', '😴', '🤯', '🥺', '😡', '👻', '🎮', '🚀', '⭐', '💎', '🌸', '🐱', '🐶', '🍕', '⚡', '🎵', '🏆', '💤', '🫡', '😤', '🤝', '👑', '💸', '🫶', '😘', '🥰', '😇', '🤪'];
 const SERVER_EMOJIS = ['🔥', '🎮', '🎨', '🎵', '⚽', '💻', '📚', '🚀', '🌸', '🐱', '👾', '🏆', '💎', '⭐', '🍕', '🎬'];
 const SERVER_COLORS = ['#5865f2', '#eb459e', '#f97316', '#22c55e', '#0ea5e9', '#8b5cf6', '#facc15', '#ef4444'];
@@ -72,21 +72,34 @@ function userRow(username, subText, active, onclick) {
   return li;
 }
 
-// ---------- connection ----------
-let reconnectDelay = 1000;
-function connect(username) {
+// ---------- connection / auth ----------
+let reconnectDelay = 1000, pendingOpen = null;
+function openWs(onOpen) {
+  if (ws && ws.readyState === 1) { onOpen(); return; }
+  pendingOpen = onOpen;
+  if (ws && ws.readyState === 0) return; // still connecting — callback fires on open
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
   ws = new WebSocket(proto + '//' + location.host);
-  ws.onopen = () => { connected = true; reconnectDelay = 1000; send({ type: 'hello', username }); };
+  ws.onopen = () => { connected = true; reconnectDelay = 1000; const cb = pendingOpen; pendingOpen = null; if (cb) cb(); };
   ws.onmessage = (ev) => { let m; try { m = JSON.parse(ev.data); } catch { return; } handle(m); };
   ws.onclose = () => {
-    connected = false;
-    if (me) { toast('Disconnected — reconnecting…'); const d = reconnectDelay; reconnectDelay = Math.min(reconnectDelay * 2, 8000); setTimeout(() => { if (me) connect(me.username); }, d); }
+    connected = false; pendingOpen = null;
+    if (me) { toast('Disconnected — reconnecting…'); const d = reconnectDelay; reconnectDelay = Math.min(reconnectDelay * 2, 8000); setTimeout(connectSaved, d); }
   };
+}
+function connectSaved() { openWs(() => send({ type: 'hello', token: localStorage.getItem('ember_token') || '' })); }
+function auth(type, username, password) { openWs(() => send({ type, username, password })); }
+function logout() {
+  try { send({ type: 'logout', token: localStorage.getItem('ember_token') || '' }); } catch {}
+  localStorage.removeItem('ember_token');
+  location.reload();
 }
 function handle(m) {
   switch (m.type) {
-    case 'error': toast(m.message, true); break;
+    case 'error':
+      toast(m.message, true);
+      if (/Session expired/i.test(m.message)) { localStorage.removeItem('ember_token'); if (me) location.reload(); }
+      break;
     case 'toast': toast(m.message); break;
     case 'snapshot': onSnapshot(m); break;
     case 'snapshotProfile': if (me) { me = m.profile; renderMeBar(); } break;
@@ -135,6 +148,7 @@ function handle(m) {
   }
 }
 function onSnapshot(m) {
+  if (m.token) localStorage.setItem('ember_token', m.token);
   me = m.profile;
   profiles = new Map(Object.entries(m.profiles || {}));
   online = new Set(m.users || []);
@@ -142,11 +156,10 @@ function onSnapshot(m) {
   groups = m.groups || []; dms = m.dms || {};
   if (m.friends) friendData = { friends: m.friends.friends || [], pendingIn: m.friends.pendingIn || [], pendingOut: m.friends.pendingOut || [] };
   const savedTheme = localStorage.getItem('ember_theme');
-  applyTheme(me.theme || savedTheme || 'dark');
+  applyTheme(savedTheme || me.theme || 'galaxy');
   $('#login').hidden = true; $('#app').hidden = false;
   renderMeBar(); renderRail();
-  if (view.kind === 'home' && !localStorage.getItem('ember_opened')) {
-    localStorage.setItem('ember_opened', '1');
+  if (view.kind === 'home') { // on (re)connect, land in Galaxy HQ #general
     const home = servers.find(s => s.id === 'home');
     if (home && home.channels[0]) { const ch = home.channels[0].id; view = { kind: 'server', serverId: 'home', channelId: ch }; }
   }
@@ -255,7 +268,7 @@ function renderMeBar() {
   btn.appendChild(makeAvatar(me.username, 36));
   const mid = el('span'); mid.style.minWidth = '0';
   mid.appendChild(el('div', 'uname', me.displayName || me.username));
-  mid.appendChild(el('div', 'ustatus', '@' + me.username + ' • ' + statusLabel(me)));
+  mid.appendChild(el('div', 'ustatus', statusLabel(me)));
   btn.appendChild(mid);
 }
 function refreshLists() { renderRail(); renderSidebar(); }
@@ -354,22 +367,24 @@ function renderMessages() {
   const box = $('#messages'); box.innerHTML = '';
   const msgs = currentMessages();
   if (!msgs.length) {
-    const e = el('div', 'empty'); e.appendChild(el('div', 'big', '👋')); e.appendChild(el('div')); e.lastChild.textContent = 'No messages yet — say hi!';
+    const e = el('div', 'empty'); e.appendChild(el('div', 'big', '🌌')); e.appendChild(el('div')); e.lastChild.textContent = 'No messages yet — say hi from orbit!';
     box.appendChild(e); return;
   }
-  let lastDay = '';
+  let lastDay = '', prev = null;
   for (const m of msgs) {
     const day = new Date(m.ts).toDateString();
-    if (day !== lastDay) { lastDay = day; const s = el('div', 'day-sep', new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })); box.appendChild(s); }
-    box.appendChild(messageNode(m));
+    if (day !== lastDay) { lastDay = day; prev = null; const s = el('div', 'day-sep', new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })); box.appendChild(s); }
+    box.appendChild(messageNode(m, prev));
+    prev = m;
   }
   box.scrollTop = box.scrollHeight;
 }
 function renderMessagesAuthors() { /* display names resolve live on re-render; cheap full re-render only on profile change */ if (view.kind !== 'friends') renderMessages(); }
-function messageNode(m) {
+function messageNode(m, prev) {
   const p = profileOf(m.from);
-  const mine = escLower(m.from) === escLower(me.username);
-  const row = el('div', 'msg'); row.dataset.mid = m.id;
+  const mine = me && escLower(m.from) === escLower(me.username);
+  const grouped = prev && escLower(prev.from) === escLower(m.from) && (m.ts - prev.ts) < 120000;
+  const row = el('div', 'msg' + (mine ? ' mine' : '') + (grouped ? ' compact' : '')); row.dataset.mid = m.id;
   const avBtn = el('button'); avBtn.appendChild(makeAvatar(m.from, 40)); avBtn.addEventListener('click', () => openProfile(m.from));
   row.appendChild(avBtn);
   const body = el('div', 'body');
@@ -397,7 +412,9 @@ function appendMessage(m) {
   const box = $('#messages');
   box.querySelector('.empty')?.remove();
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
-  box.appendChild(messageNode(m));
+  const arr = currentMessages();
+  const prev = arr.length > 1 && arr[arr.length - 1].id === m.id ? arr[arr.length - 2] : null;
+  box.appendChild(messageNode(m, prev));
   if (nearBottom) box.scrollTop = box.scrollHeight;
 }
 
@@ -558,12 +575,39 @@ function renderGroupPicker() {
 }
 
 // ---------- events ----------
+let authMode = 'login';
+function setAuthMode(mode) {
+  authMode = mode;
+  $('#loginTabBtn').classList.toggle('active', mode === 'login');
+  $('#signupTabBtn').classList.toggle('active', mode === 'register');
+  $('#confirmRow').hidden = mode !== 'register';
+  $('#authSubmitBtn').textContent = mode === 'register' ? 'Create account' : 'Log in';
+  $('#pwInput').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
+  $('#loginHint').textContent = mode === 'register'
+    ? 'Create your account — your password keeps your username yours. 6+ characters.'
+    : 'Welcome back 👋 Your username is how friends find you.';
+}
+$('#loginTabBtn').addEventListener('click', () => setAuthMode('login'));
+$('#signupTabBtn').addEventListener('click', () => setAuthMode('register'));
 $('#loginForm').addEventListener('submit', (e) => {
   e.preventDefault();
   const name = $('#nameInput').value.trim();
-  if (!name) return;
+  const pw = $('#pwInput').value;
+  if (!name || !pw) return;
+  if (authMode === 'register') {
+    if (pw.length < 6) return toast('Password must be at least 6 characters.', true);
+    if (pw !== $('#confirmPwInput').value) return toast('Passwords do not match.', true);
+  }
   localStorage.setItem('ember_username', name);
-  connect(name);
+  auth(authMode, name, pw);
+});
+$('#logoutBtn').addEventListener('click', logout);
+$('#changePwBtn').addEventListener('click', () => {
+  const cur = $('#currentPwInput').value, np = $('#newPwInput').value;
+  if (!cur || !np) return toast('Fill in both password fields.', true);
+  if (np.length < 6) return toast('New password must be at least 6 characters.', true);
+  send({ type: 'changePassword', currentPassword: cur, newPassword: np });
+  $('#currentPwInput').value = ''; $('#newPwInput').value = '';
 });
 $('#homeBtn').addEventListener('click', () => openFriends(friendTab));
 document.querySelectorAll('#homePanel .side-nav[data-friendtab]').forEach(b => b.addEventListener('click', () => openFriends(b.dataset.friendtab)));
@@ -637,6 +681,8 @@ document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click
 document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', (e) => { if (e.target === o) o.hidden = true; }));
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') document.querySelectorAll('.overlay').forEach(o => o.hidden = true); });
 
-// restore last username for convenience
+// restore last username for convenience + stay logged in with the saved session token
 const savedName = localStorage.getItem('ember_username');
 if (savedName) $('#nameInput').value = savedName;
+applyTheme(localStorage.getItem('ember_theme') || 'galaxy');
+if (localStorage.getItem('ember_token')) connectSaved();
