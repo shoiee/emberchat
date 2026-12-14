@@ -419,24 +419,24 @@ function extractImageUrl(text) {
 function readFileDataURL(file) { return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); }); }
 async function processImageFile(file) {
   if (!file || !file.type.startsWith('image/')) return toast('That is not an image.', true);
-  if (file.type === 'image/gif') { // keep the animation, just cap the size
-    if (file.size > 290000) return toast('GIF too large — pick one under ~280KB (like Discord compresses).', true);
+  if (file.type === 'image/gif') { // keep the animation, just cap the size (bigger GIFs: use the GIF picker / paste a Tenor link — those stream by URL)
+    if (file.size > 1850000) return toast('GIF file too large — pick one under ~1.8MB, or use the GIF picker / paste a Tenor link.', true);
     pendingImage = await readFileDataURL(file); showAttachPreview(); return;
   }
   try {
     const url = URL.createObjectURL(file), img = new Image();
     await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
     let out = '';
-    for (const [dim, q] of [[1000, .82], [800, .78], [620, .72], [460, .68]]) { // shrink until it fits — keeps chat fast
+    for (const [dim, q] of [[1600, .85], [1280, .82], [1000, .78], [760, .72], [540, .68]]) { // shrink only until it fits the bigger cap
       const scale = Math.min(1, dim / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.max(1, Math.round(img.width * scale)); c.height = Math.max(1, Math.round(img.height * scale));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
       out = c.toDataURL('image/jpeg', q);
-      if (out.length < 285000) break;
+      if (out.length < 2400000) break;
     }
     URL.revokeObjectURL(url);
-    if (out.length >= 290000) return toast('Image too large even after compressing — try a smaller one.', true);
+    if (out.length >= 2500000) return toast('Image too large even after compressing — try a smaller one.', true);
     pendingImage = out; showAttachPreview();
   } catch { toast('Could not read that image.', true); }
 }
