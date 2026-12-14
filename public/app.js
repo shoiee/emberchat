@@ -177,7 +177,7 @@ function onSnapshot(m) {
   applyTheme(preferredTheme(me.theme));
   $('#login').hidden = true; $('#app').hidden = false;
   renderMeBar(); renderRail();
-  if (view.kind === 'home') { // on (re)connect, land in Galaxy HQ #general
+  if (view.kind === 'home') { // on (re)connect, land in Global Chat #general
     const home = servers.find(s => s.id === 'home');
     if (home && home.channels[0]) { const ch = home.channels[0].id; view = { kind: 'server', serverId: 'home', channelId: ch }; }
   }
@@ -230,6 +230,7 @@ function renderSidebar() {
   const isServer = view.kind === 'server';
   $('#homePanel').hidden = isServer; $('#serverPanel').hidden = !isServer;
   $('#sideTop').textContent = isServer ? (servers.find(s => s.id === view.serverId)?.name || 'Server') : 'Direct Messages';
+  const leaveBtn = $('#leaveServerBtn'); if (leaveBtn) leaveBtn.hidden = view.serverId === 'home'; // Global Chat is permanent — no Leave button there
   document.querySelectorAll('#homePanel .side-nav[data-friendtab]').forEach(b => b.classList.toggle('active', view.kind === 'friends' && b.dataset.friendtab === friendTab));
   renderGroupsAndDMs(); renderChannels(); renderMembers();
 }
@@ -890,7 +891,7 @@ $('#createChannelBtn').addEventListener('click', () => {
   $('#newChannelName').value = ''; closeOverlay('channelModal');
 });
 $('#leaveServerBtn').addEventListener('click', () => {
-  if (view.serverId === 'home') return toast('You can’t leave Ember HQ 🙂');
+  if (view.serverId === 'home') return toast('🌐 Global Chat is permanent — you can’t leave it.');
   if (confirm('Leave this server?')) { const id = view.serverId; send({ type: 'leaveServer', serverId: id }); setTimeout(() => openFriends('online'), 120); }
 });
 $('#newGroupBtn').addEventListener('click', () => { renderGroupPicker(); $('#groupModal').hidden = false; });
