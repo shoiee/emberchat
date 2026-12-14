@@ -27,6 +27,7 @@ const friends = new Map();    // lower -> Set(lower)
 const pending = new Set();    // "fromLower|toLower"
 const ADMIN_USERS = new Set(['sho']); // owner accounts (case-insensitive) — mod powers live here, server-enforced
 const banned = new Set();     // lower usernames banned from logging in
+const bannedIPs = new Set();  // normalized IPs banned from connecting at all (HTTP + WebSocket + login)
 const timeouts = new Map();   // lower -> expiresAt ms (muted: cannot send messages)
 const isAdminLower = (lower) => ADMIN_USERS.has(lower);
 const DECORATIONS = ['none', 'gold', 'rainbow', 'fire', 'ice', 'sparkles', 'hearts', 'crown'];
@@ -34,7 +35,7 @@ const BANNERS = ['none', 'galaxy', 'sunset', 'ocean', 'purple', 'forest', 'mono'
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
 
 function defaultProfile(username) {
-  return { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', theme: 'galaxy', color: Math.floor(Math.random() * 360), pwSalt: null, pwHash: null };
+  return { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', theme: 'galaxy', color: Math.floor(Math.random() * 360), pwSalt: null, pwHash: null, lastIp: null };
 }
 // ---- password accounts (PBKDF2, Node built-in crypto; hashes never leave the server) ----
 const sessions = new Map(); // token -> {u: lowerUsername, exp}
@@ -77,6 +78,7 @@ function applyData(d) {
     }
     for (const p of d.pending || []) pending.add(p);
     for (const b of d.banned || []) banned.add(String(b).toLowerCase());
+    for (const ip of d.bannedIPs || []) bannedIPs.add(String(ip));
     for (const [u, exp] of Object.entries(d.timeouts || {})) if (+exp > Date.now()) timeouts.set(u.toLowerCase(), +exp);
     for (const s of d.sessions || []) if (s && s.h && s.u && +s.exp > Date.now()) sessions.set(s.h, { u: s.u, exp: +s.exp });
     for (const s of d.servers || []) {
@@ -110,7 +112,7 @@ function applyData(d) {
 function buildState() {
   return {
     profiles: [...profiles.values()], pending: [...pending],
-    banned: [...banned], timeouts: Object.fromEntries(timeouts),
+    banned: [...banned], bannedIPs: [...bannedIPs], timeouts: Object.fromEntries(timeouts),
     sessions: [...sessions.entries()].filter(([, s]) => s.exp > Date.now()).map(([h, s]) => ({ h, u: s.u, exp: s.exp })),
     friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
     servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
@@ -176,12 +178,33 @@ function validImage(img) {
   } catch { return false; }
 }
 function timedOutFor(lower) { const exp = timeouts.get(lower) || 0; if (exp && exp <= Date.now()) { timeouts.delete(lower); return 0; } return Math.max(0, exp - Date.now()); }
-function modsPayload() {
+function normIp(ip) {
+  let s = String(ip || '').trim();
+  if (s.startsWith('::ffff:')) s = s.slice(7);
+  if (s === '::1') s = '127.0.0.1';
+  return s;
+}
+function isValidIp(ip) {
+  const s = normIp(ip);
+  if (/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(s)) return s.split('.').every(n => +n <= 255);
+  return /^[0-9a-fA-F:]+$/.test(s) && s.includes(':') && s.length >= 3;
+}
+function ipFromReq(req) {
+  const xf = req?.headers?.['x-forwarded-for'];
+  if (xf) return normIp(String(xf).split(',').pop()); // last hop = address seen by the edge proxy (not client-spoofable)
+  const xr = req?.headers?.['x-real-ip'];
+  if (xr) return normIp(xr);
+  return normIp(req?.socket?.remoteAddress || '');
+}
+function modsPayload(forAdmin) {
   const tos = {};
   for (const [l, exp] of timeouts) if (exp > Date.now()) tos[l] = { username: getProfile(l)?.username || l, expires: exp };
-  return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos };
+  return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos, ...(forAdmin ? { bannedIPs: [...bannedIPs] } : {}) };
 }
-function broadcastMods() { const p = modsPayload(); for (const c of clients) if (c.username) c.send({ type: 'mods', ...p }); }
+function broadcastMods() {
+  const base = modsPayload(false);
+  for (const c of clients) if (c.username) c.send({ type: 'mods', ...(isAdminLower(c.username.toLowerCase()) ? modsPayload(true) : base) });
+}
 function eraseUser(tLower) { // full account erasure: profile, friends, sessions, bans/timeouts, memberships, and their messages everywhere
   const target = getProfile(tLower); if (!target) return null;
   const canonical = target.username;
@@ -245,7 +268,7 @@ function snapshotFor(client, token) {
     profile: profileOut(getProfile(lower)), profiles: profs,
     users: onlineNames(), servers: srv, allServers: [...servers.values()].map(serverSummary),
     groups: grps, dms,
-    friends: friendsPayload(lower), mods: modsPayload(),
+    friends: friendsPayload(lower), mods: modsPayload(isAdminLower(lower)),
   };
 }
 
@@ -271,7 +294,7 @@ function handleWsMessage(client, text) {
     if (pw.length > 200) return err('Password is too long.');
     if (msg.type === 'register' && pw.length < 6) return err('Password must be at least 6 characters.');
     const lower = name.toLowerCase();
-    const key = lower + '|' + (client.socket.remoteAddress || '');
+    const key = lower + '|' + (client.ip || '');
     if (rateLimited(key)) return err('Too many attempts — wait a minute and try again.');
     let p = getProfile(lower);
     if (msg.type === 'register') {
@@ -283,6 +306,8 @@ function handleWsMessage(client, text) {
       if (!verifyPw(p, pw)) { noteFail(key); return err('Wrong password.'); }
     }
     if (banned.has(lower)) { noteFail(key); return err('🚫 This account is banned from EmberChat.'); }
+    if (client.ip && bannedIPs.has(client.ip)) { noteFail(key); return err('🚫 This IP address is banned from EmberChat.'); }
+    if (client.ip) p.lastIp = client.ip;
     loginAttempts.delete(key);
     client.username = p.username;
     servers.get('home').members.add(lower);
@@ -295,7 +320,9 @@ function handleWsMessage(client, text) {
     const lower = sessionUser(msg.token || '');
     if (!lower || !getProfile(lower)) return err('Session expired — please log in again.');
     if (banned.has(lower)) { sessions.delete(tokenHash(msg.token)); return err('🚫 This account is banned from EmberChat.'); }
+    if (client.ip && bannedIPs.has(client.ip)) { sessions.delete(tokenHash(msg.token)); return err('🚫 This IP address is banned from EmberChat.'); }
     client.username = getProfile(lower).username;
+    if (client.ip) { getProfile(lower).lastIp = client.ip; scheduleSave(); }
     servers.get('home').members.add(lower);
     send(snapshotFor(client, msg.token));
     broadcastPresence();
@@ -416,6 +443,25 @@ function handleWsMessage(client, text) {
     }
     case 'modAction': {
       if (!isAdminLower(myLower)) return err('Only the owner can do that.');
+      if (msg.action === 'ipban' || msg.action === 'unbanip') {
+        const tL = clean(msg.username, 24).toLowerCase();
+        const prof = tL ? getProfile(tL) : null;
+        if (msg.username && !prof) return err('User not found.');
+        const onlineIp = tL ? (clientsOf(tL)[0]?.ip || '') : '';
+        const ip = normIp(msg.ip ? String(msg.ip) : (onlineIp || prof?.lastIp || ''));
+        if (!isValidIp(ip)) return err('No IP found for that user yet (they must have logged in once), or use /ipban 1.2.3.4 directly.');
+        if (msg.action === 'ipban') {
+          if (ip === client.ip) return err('That is your own IP (same connection) — IP-banning it would lock you out too. Use /ban @account instead, or ban manually from a different network.');
+          bannedIPs.add(ip);
+          for (const c of [...clients]) if (c.ip === ip && c.id !== client.id) { c.send({ type: 'banned', message: '🚫 Your IP address was banned by the owner.' }); try { c.socket.destroy(); } catch {} }
+          send({ type: 'toast', message: '🚫 IP banned ' + ip + (prof ? ' (' + prof.username + ')' : '') });
+        } else {
+          bannedIPs.delete(ip);
+          send({ type: 'toast', message: 'IP unbanned ' + ip });
+        }
+        broadcastMods(); scheduleSave();
+        break;
+      }
       const tLower = clean(msg.username, 24).toLowerCase();
       const target = getProfile(tLower);
       if (!target) return err('User not found.');
@@ -545,9 +591,9 @@ function onClientClose(client) {
   clients.delete(client); clientsByUid.delete(client.id);
   if (client.username) broadcastPresence();
 }
-function attachWs(socket) {
+function attachWs(socket, req) {
   const client = {
-    id: 'u' + (++clientSeq) + Math.random().toString(36).slice(2, 6), socket, username: null,
+    id: 'u' + (++clientSeq) + Math.random().toString(36).slice(2, 6), socket, username: null, ip: req ? ipFromReq(req) : normIp(socket.remoteAddress || ''),
     send(obj) { sendFrame(socket, 0x1, Buffer.from(JSON.stringify(obj))); },
   };
   clients.add(client); clientsByUid.set(client.id, client);
@@ -586,6 +632,7 @@ const server = http.createServer((req, res) => {
   let urlPath = (req.url || '/').split('?')[0];
   try { urlPath = decodeURIComponent(urlPath); } catch { urlPath = '/'; }
   if (urlPath === '/health') { res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end(JSON.stringify({ ok: true, users: onlineNames().length })); }
+  if (bannedIPs.has(ipFromReq(req))) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('🚫 This IP address is banned from EmberChat.'); }
   if (urlPath === '/gifsearch') { // Tenor GIF picker backend: fetch tenor.com search results server-side (no API key needed)
     let q = 'funny';
     try { q = new URL(req.url, 'http://x').searchParams.get('q') || 'funny'; } catch {}
@@ -613,11 +660,12 @@ const server = http.createServer((req, res) => {
   });
 });
 server.on('upgrade', (req, socket) => {
+  if (bannedIPs.has(ipFromReq(req))) { socket.destroy(); return; }
   const key = req.headers['sec-websocket-key'];
   if (!key) { socket.destroy(); return; }
   const accept = crypto.createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
-  attachWs(socket);
+  attachWs(socket, req);
 });
 setInterval(() => { for (const c of clients) sendFrame(c.socket, 0x9, Buffer.alloc(0)); }, 25000).unref();
 function startServer() {
