@@ -28,6 +28,7 @@ const pending = new Set();    // "fromLower|toLower"
 const ADMIN_USERS = new Set(['sho']); // owner accounts (case-insensitive) — mod powers live here, server-enforced
 const banned = new Set();     // lower usernames banned from logging in
 const bannedIPs = new Set();  // normalized IPs banned from connecting at all (HTTP + WebSocket + login)
+const audit = [];             // recent owner mod actions {ts,actor,action,target,detail} (admin-only visibility)
 const timeouts = new Map();   // lower -> expiresAt ms (muted: cannot send messages)
 const isAdminLower = (lower) => ADMIN_USERS.has(lower);
 const DECORATIONS = ['none', 'gold', 'rainbow', 'fire', 'ice', 'sparkles', 'hearts', 'crown'];
@@ -35,7 +36,7 @@ const BANNERS = ['none', 'galaxy', 'sunset', 'ocean', 'purple', 'forest', 'mono'
 const STATUSES = ['online', 'idle', 'dnd', 'offline'];
 
 function defaultProfile(username) {
-  return { username, displayName: username, bio: '', status: 'online', avatar: null, decoration: 'none', banner: 'none', theme: 'galaxy', color: Math.floor(Math.random() * 360), pwSalt: null, pwHash: null, lastIp: null };
+  return { username, displayName: username, bio: '', status: 'online', customStatus: '', createdAt: Date.now(), avatar: null, decoration: 'none', banner: 'none', theme: 'galaxy', color: Math.floor(Math.random() * 360), pwSalt: null, pwHash: null, lastIp: null };
 }
 // ---- password accounts (PBKDF2, Node built-in crypto; hashes never leave the server) ----
 const sessions = new Map(); // token -> {u: lowerUsername, exp}
@@ -81,6 +82,9 @@ function applyData(d) {
     for (const ip of d.bannedIPs || []) bannedIPs.add(String(ip));
     for (const [u, exp] of Object.entries(d.timeouts || {})) if (+exp > Date.now()) timeouts.set(u.toLowerCase(), +exp);
     for (const s of d.sessions || []) if (s && s.h && s.u && +s.exp > Date.now()) sessions.set(s.h, { u: s.u, exp: +s.exp });
+    for (const a of d.audit || []) if (a && a.action) audit.push(a);
+    audit.splice(0, Math.max(0, audit.length - 200));
+    for (const p of profiles.values()) if (!p.createdAt) p.createdAt = Date.now();
     for (const s of d.servers || []) {
       msgSeq = Math.max(msgSeq, s._msgSeq || 0);
       const hist = new Map();
@@ -114,6 +118,7 @@ function buildState() {
     profiles: [...profiles.values()], pending: [...pending],
     banned: [...banned], bannedIPs: [...bannedIPs], timeouts: Object.fromEntries(timeouts),
     sessions: [...sessions.entries()].filter(([, s]) => s.exp > Date.now()).map(([h, s]) => ({ h, u: s.u, exp: s.exp })),
+    audit: audit.slice(-200),
     friends: [...friends.entries()].flatMap(([a, set]) => [...set].filter(b => a < b).map(b => [a, b])),
     servers: [...servers.values()].map(s => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members], channels: s.channels, history: Object.fromEntries(s.history) })),
     groups: [...groups.values()].map(g => ({ id: g.id, name: g.name, members: [...g.members], history: g.history })),
@@ -166,7 +171,16 @@ const clean = (s, max) => typeof s === 'string' ? [...s.trim()].slice(0, max).jo
 const validUsername = (s) => /^[A-Za-z0-9 _.-]{2,24}$/.test(s);
 const slug = (s) => clean(s, 32).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 32) || 'channel';
 const dmKey = (a, b) => [a.toLowerCase(), b.toLowerCase()].sort().join('|');
-const newMsg = (from, text, image) => ({ id: 'm' + (++msgSeq), from, text: text.slice(0, 2000), ts: Date.now(), ...(image ? { image } : {}) });
+const newMsg = (from, text, image, replyTo) => ({ id: 'm' + (++msgSeq), from, text: text.slice(0, 2000), ts: Date.now(), ...(image ? { image } : {}), ...(replyTo ? { replyTo } : {}) });
+function cleanReply(r) {
+  if (!r || typeof r !== 'object') return null;
+  const id = clean(r.id, 24), from = clean(r.from, 24), text = clean(r.text, 160);
+  return id && from ? { id, from, text } : null;
+}
+function recordAudit(actor, action, target, detail) {
+  audit.push({ ts: Date.now(), actor, action, target: target || '', detail: detail || '' });
+  if (audit.length > 200) audit.splice(0, audit.length - 200);
+}
 function validImage(img) {
   if (typeof img !== 'string') return false;
   if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$/.test(img)) return img.length < 2500000;
@@ -199,7 +213,7 @@ function ipFromReq(req) {
 function modsPayload(forAdmin) {
   const tos = {};
   for (const [l, exp] of timeouts) if (exp > Date.now()) tos[l] = { username: getProfile(l)?.username || l, expires: exp };
-  return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos, ...(forAdmin ? { bannedIPs: [...bannedIPs] } : {}) };
+  return { banned: [...banned].map(l => getProfile(l)?.username || l), timeouts: tos, ...(forAdmin ? { bannedIPs: [...bannedIPs], audit: audit.slice(-100).reverse() } : {}) };
 }
 function broadcastMods() {
   const base = modsPayload(false);
@@ -226,7 +240,7 @@ const onlineNames = () => [...new Set([...clients].filter(c => c.username).map(c
 const clientsOf = (lower) => [...clients].filter(c => c.username && c.username.toLowerCase() === lower);
 const isOnline = (lower) => clientsOf(lower).length > 0;
 const friendsOf = (lower) => friends.get(lower) || new Set();
-const profileOut = (p) => p ? { username: p.username, displayName: p.displayName, bio: p.bio, status: p.status, avatar: p.avatar, decoration: p.decoration, banner: p.banner, theme: p.theme, color: p.color, admin: ADMIN_USERS.has(p.username.toLowerCase()) } : null;
+const profileOut = (p) => p ? { username: p.username, displayName: p.displayName, bio: p.bio, status: p.status, customStatus: p.customStatus || '', createdAt: p.createdAt || null, avatar: p.avatar, decoration: p.decoration, banner: p.banner, theme: p.theme, color: p.color, admin: ADMIN_USERS.has(p.username.toLowerCase()), friends: [...friendsOf(p.username.toLowerCase())].map(l => getProfile(l)?.username || l) } : null;
 const serverSummary = (s) => ({ id: s.id, name: s.name, emoji: s.emoji, color: s.color, owner: s.owner, members: [...s.members].map(l => getProfile(l)?.username || l), channels: s.channels });
 const groupSummary = (g) => ({ id: g.id, name: g.name, members: [...g.members].map(l => getProfile(l)?.username || l) });
 
@@ -348,6 +362,7 @@ function handleWsMessage(client, text) {
       if (typeof msg.displayName === 'string') p.displayName = clean(msg.displayName, 32) || p.username;
       if (typeof msg.bio === 'string') p.bio = clean(msg.bio, 160);
       if (msg.status && STATUSES.includes(msg.status)) p.status = msg.status;
+      if (typeof msg.customStatus === 'string') p.customStatus = clean(msg.customStatus, 48);
       if (msg.decoration && DECORATIONS.includes(msg.decoration)) p.decoration = msg.decoration;
       if (msg.banner && BANNERS.includes(msg.banner)) p.banner = msg.banner;
       if (msg.theme && ['galaxy', 'dark', 'light', 'purple', 'ocean', 'sunset', 'amoled', 'forest'].includes(msg.theme)) p.theme = msg.theme;
@@ -459,6 +474,7 @@ function handleWsMessage(client, text) {
           bannedIPs.delete(ip);
           send({ type: 'toast', message: 'IP unbanned ' + ip });
         }
+        recordAudit(me, msg.action, prof ? prof.username : ip, ip);
         broadcastMods(); scheduleSave();
         break;
       }
@@ -469,6 +485,7 @@ function handleWsMessage(client, text) {
       if (isAdminLower(tLower)) return err('That user is an admin.');
       const revokeSessions = () => revokeUserSessions(tLower);
       const disconnect = (type) => { revokeSessions(); for (const c of clientsOf(tLower)) { c.send({ type, message: type === 'banned' ? '🚫 You were banned by the owner.' : '⚠️ You were disconnected by the owner.' }); try { c.socket.destroy(); } catch {} } };
+      let auditDetail = '';
       if (msg.action === 'ban') {
         banned.add(tLower); timeouts.delete(tLower);
         // Discord-style: a ban also removes them from every server/group member list (home re-joins automatically if unbanned + they log in)
@@ -482,7 +499,7 @@ function handleWsMessage(client, text) {
         const mins = +msg.minutes;
         if (!Number.isFinite(mins) || mins <= 0 || mins > 43200) return err('Usage: /timeout @user 43m — units s/m/h/d, max 30 days.');
         const label = mins < 1 ? Math.round(mins * 60) + 's' : Math.round(mins) + 'm';
-        timeouts.set(tLower, Date.now() + mins * 60000);
+        auditDetail = label; timeouts.set(tLower, Date.now() + mins * 60000);
         sendTo(tLower, { type: 'toast', message: '⏱ You are timed out for ' + label + ' by the owner.' });
         send({ type: 'toast', message: '⏱ Timed out ' + target.username + ' for ' + label });
       } else if (msg.action === 'untimeout') {
@@ -491,6 +508,7 @@ function handleWsMessage(client, text) {
       } else if (msg.action === 'kick') {
         disconnect('kicked'); send({ type: 'toast', message: 'Kicked ' + target.username + ' (disconnected)' });
       } else return err('Unknown mod action.');
+      recordAudit(me, msg.action, target.username, auditDetail);
       broadcastMods(); broadcastPresence(); scheduleSave();
       break;
     }
@@ -517,6 +535,7 @@ function handleWsMessage(client, text) {
       const ids = removed.map(x => x.id);
       for (const mem of recipients) sendTo(mem, { type: 'messagesPurged', ...payload, ids, count: ids.length });
       send({ type: 'toast', message: '🧹 Purged ' + ids.length + ' message(s)' });
+      recordAudit(me, 'purge', payload.scope === 'server' ? 'server channel' : payload.scope === 'group' ? 'group chat' : 'DM with ' + (payload.with || ''), ids.length + ' messages');
       scheduleSave();
       break;
     }
@@ -526,6 +545,7 @@ function handleWsMessage(client, text) {
       if (tLower !== myLower && !isAdminLower(myLower)) return err('Only the owner can delete other people\'s accounts. (You can delete your own in Settings.)');
       const canonical = eraseUser(tLower);
       if (!canonical) return err('User not found.');
+      recordAudit(me, 'delete-account', canonical, '');
       for (const c of clientsOf(tLower)) { c.send({ type: 'accountDeleted', username: canonical, self: tLower === myLower }); try { c.socket.destroy(); } catch {} }
       for (const c of clients) if (c.username && c.username.toLowerCase() !== tLower) c.send({ type: 'accountDeleted', username: canonical });
       if (tLower !== myLower) send({ type: 'toast', message: '🗑 Deleted account ' + canonical });
@@ -543,7 +563,7 @@ function handleWsMessage(client, text) {
       if (!text && !image) return;
       const left = timedOutFor(myLower);
       if (left > 0) return err('⏱ You are timed out — about ' + Math.max(1, Math.ceil(left / 60000)) + ' minute(s) left.');
-      const m = newMsg(me, text, image);
+      const m = newMsg(me, text, image, cleanReply(msg.replyTo));
       if (msg.scope === 'server') {
         const s = servers.get(msg.serverId); const ch = s?.channels.find(c => c.id === msg.channelId);
         if (!s || !ch || !s.members.has(myLower)) return err('Join that server/channel first.');
@@ -567,8 +587,31 @@ function handleWsMessage(client, text) {
       }
       break;
     }
+    case 'togglePin': {
+      let arr = null, payload = null, recipients = [];
+      if (msg.scope === 'server') {
+        const s = servers.get(msg.serverId); const ch = s?.channels.find(c => c.id === msg.channelId);
+        if (!s || !ch || !s.members.has(myLower)) return err('Join that server/channel first.');
+        arr = s.history.get(ch.id); recipients = [...s.members]; payload = { scope: 'server', serverId: s.id, channelId: ch.id };
+      } else if (msg.scope === 'dm') {
+        const otherLower = clean(msg.to, 24).toLowerCase();
+        if (!otherLower || otherLower === myLower) return err('Bad DM.');
+        arr = dmHistory.get(dmKey(me, msg.to)) || []; recipients = [myLower, otherLower]; payload = { scope: 'dm', with: getProfile(otherLower)?.username || msg.to };
+      } else if (msg.scope === 'group') {
+        const g = groups.get(msg.groupId);
+        if (!g || !g.members.has(myLower)) return err('Not in that group chat.');
+        arr = g.history; recipients = [...g.members]; payload = { scope: 'group', groupId: g.id };
+      } else return err('Open a chat first.');
+      const m = arr.find(x => x.id === msg.messageId);
+      if (!m) return err('Message not found (it may have been purged).');
+      m.pinned = !m.pinned;
+      if (!m.pinned) delete m.pinned;
+      for (const mem of recipients) sendTo(mem, { type: 'pinUpdated', ...payload, messageId: m.id, pinned: !!m.pinned });
+      scheduleSave();
+      break;
+    }
     case 'toggleReaction': {
-      const emoji = ['❤️', '🔥', '😂'].includes(msg.emoji) ? msg.emoji : null;
+      const emoji = ['❤️', '🔥', '😂', '😮', '👏', '🚀', '👀'].includes(msg.emoji) ? msg.emoji : null;
       if (!emoji) return err('Unsupported reaction.');
       if (timedOutFor(myLower) > 0) return err('⏱ You are timed out — you can\'t react right now.');
       let arr = null, payload = null, recipients = [];
@@ -599,12 +642,13 @@ function handleWsMessage(client, text) {
     }
     case 'deleteMessage': {
       const id = msg.messageId;
-      const delFrom = (arr) => { const i = arr.findIndex(x => x.id === id); if (i >= 0 && (arr[i].from === me || isAdminLower(myLower))) { arr.splice(i, 1); return true; } return false; };
+      let deletedAuthor = null;
+      const delFrom = (arr) => { const i = arr.findIndex(x => x.id === id); if (i >= 0 && (arr[i].from === me || isAdminLower(myLower))) { deletedAuthor = arr[i].from; arr.splice(i, 1); return true; } return false; };
       let done = false, payload = null;
       if (msg.scope === 'server') { const s = servers.get(msg.serverId); const h = s?.history.get(msg.channelId); if (h && delFrom(h)) { done = true; payload = { type: 'messageDeleted', scope: 'server', serverId: s.id, channelId: msg.channelId, messageId: id }; for (const mem of s.members) sendTo(mem, payload); } }
       else if (msg.scope === 'dm') { const otherLower = clean(msg.to, 24).toLowerCase(); const h = dmHistory.get(dmKey(me, otherLower)); if (h && delFrom(h)) { done = true; payload = { type: 'messageDeleted', scope: 'dm', with: otherLower, messageId: id }; sendTo(myLower, payload); sendTo(otherLower, payload); } }
       else if (msg.scope === 'group') { const g = groups.get(msg.groupId); if (g && delFrom(g.history)) { done = true; payload = { type: 'messageDeleted', scope: 'group', groupId: g.id, messageId: id }; for (const mem of g.members) sendTo(mem, payload); } }
-      if (done) scheduleSave();
+      if (done) { if (isAdminLower(myLower) && deletedAuthor && deletedAuthor !== me) recordAudit(me, 'delete-message', deletedAuthor, id); scheduleSave(); }
       break;
     }
     case 'typing': {
