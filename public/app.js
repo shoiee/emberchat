@@ -29,8 +29,9 @@ let typingTimers = {};
 let friendTab = 'online';
 let draftProfile = null;       // settings draft
 let pickedServerColor = SERVER_COLORS[0];
-let modState = { banned: [], timeouts: {}, bannedIPs: [] }; // {banned:[username], timeouts:{lower:{username,expires}}, bannedIPs:[...] (admin only)}
+let modState = { banned: [], timeouts: {}, bannedIPs: [], audit: [] }; // {banned:[username], timeouts:{lower:{username,expires}}, bannedIPs/audit: admin only}
 let pendingImage = null;       // dataURL attached to the next message
+let pendingReply = null;       // {id, from, text} quoted reply for the next message
 const isBannedUser = (u) => modState.banned.some(x => escLower(x) === escLower(u));
 const timeoutLeft = (u) => { const t = modState.timeouts[escLower(u)]; return t ? Math.max(0, t.expires - Date.now()) : 0; };
 
@@ -39,8 +40,8 @@ function displayName(username) { return profileOf(username).displayName || usern
 function statusLabel(p) {
   if (isBannedUser(p.username)) return '🚫 Banned';
   if (timeoutLeft(p.username) > 0) return '⏱ Timed out';
-  if (!online.has(p.username)) return 'Offline';
-  return p.status === 'idle' ? 'Idle' : p.status === 'dnd' ? 'Do not disturb' : p.status === 'offline' ? 'Invisible' : 'Online';
+  const base = !online.has(p.username) ? 'Offline' : p.status === 'idle' ? 'Idle' : p.status === 'dnd' ? 'Do not disturb' : p.status === 'offline' ? 'Invisible' : 'Online';
+  return p.customStatus ? base + ' • ' + p.customStatus : base;
 }
 function statusColor(p) {
   if (!online.has(p.username)) return '#80848e';
@@ -108,7 +109,7 @@ function handle(m) {
       break;
     case 'toast': toast(m.message); break;
     case 'mods':
-      modState = { banned: m.banned || [], timeouts: m.timeouts || {}, bannedIPs: m.bannedIPs || [] };
+      modState = { banned: m.banned || [], timeouts: m.timeouts || {}, bannedIPs: m.bannedIPs || [], audit: m.audit || [] };
       if (me) renderMeBar();
       refreshLists();
       renderMain(); // refresh header member count etc. after bans/timeouts
@@ -171,6 +172,21 @@ function handle(m) {
       for (const id of ids) document.querySelectorAll(`[data-mid="${id}"]`).forEach(n => n.remove());
       break;
     }
+    case 'pinUpdated': {
+      const scan2 = (arr) => (arr || []).find(x => x.id === m.messageId);
+      let tgt = null;
+      for (const s of servers) for (const arr of Object.values(s.history || {})) { const f = scan2(arr); if (f) tgt = f; }
+      for (const g of groups) { const f = scan2(g.messages); if (f) tgt = f; }
+      for (const arr of Object.values(dms)) { const f = scan2(arr); if (f) tgt = f; }
+      if (tgt) { if (m.pinned) tgt.pinned = true; else delete tgt.pinned; }
+      const node = document.querySelector(`[data-mid="${m.messageId}"]`);
+      if (node) {
+        node.querySelector('.pin-indicator')?.remove();
+        if (m.pinned) node.querySelector('.meta')?.appendChild(el('span', 'pin-indicator', '📌'));
+      }
+      if (!$('#pinnedModal').hidden) renderPinned();
+      break;
+    }
     case 'reactionsUpdated': {
       let target = null;
       const scan = (arr) => { const f = (arr || []).find(x => x.id === m.messageId); if (f) target = f; };
@@ -221,7 +237,7 @@ function onSnapshot(m) {
   servers = m.servers || []; allServers = m.allServers || [];
   groups = m.groups || []; dms = m.dms || {};
   if (m.friends) friendData = { friends: m.friends.friends || [], pendingIn: m.friends.pendingIn || [], pendingOut: m.friends.pendingOut || [] };
-  if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {}, bannedIPs: m.mods.bannedIPs || [] };
+  if (m.mods) modState = { banned: m.mods.banned || [], timeouts: m.mods.timeouts || {}, bannedIPs: m.mods.bannedIPs || [], audit: m.mods.audit || [] };
   const savedTheme = localStorage.getItem('ember_theme');
   applyTheme(preferredTheme(me.theme));
   $('#login').hidden = true; $('#app').hidden = false;
@@ -362,12 +378,13 @@ function setView(v) {
 function openServer(serverId, channelId) {
   const s = servers.find(x => x.id === serverId); if (!s) return;
   const cid = channelId && s.channels.some(c => c.id === channelId) ? channelId : s.channels[0]?.id;
+  const n = unread.get('server:' + serverId + ':' + cid) || 0;
   unread.delete('server:' + serverId + ':' + cid);
-  setView({ kind: 'server', serverId, channelId: cid });
+  setView({ kind: 'server', serverId, channelId: cid, unreadCount: n });
 }
-function openChannel(serverId, channelId) { unread.delete('server:' + serverId + ':' + channelId); setView({ kind: 'server', serverId, channelId }); }
-function openDM(username) { unread.delete('dm:' + escLower(username)); if (!dms[escLower(username)]) dms[escLower(username)] = []; setView({ kind: 'dm', user: username }); }
-function openGroup(id) { unread.delete('group:' + id); setView({ kind: 'group', id }); }
+function openChannel(serverId, channelId) { const n = unread.get('server:' + serverId + ':' + channelId) || 0; unread.delete('server:' + serverId + ':' + channelId); setView({ kind: 'server', serverId, channelId, unreadCount: n }); }
+function openDM(username) { const n = unread.get('dm:' + escLower(username)) || 0; unread.delete('dm:' + escLower(username)); if (!dms[escLower(username)]) dms[escLower(username)] = []; setView({ kind: 'dm', user: username, unreadCount: n }); }
+function openGroup(id) { const n = unread.get('group:' + id) || 0; unread.delete('group:' + id); setView({ kind: 'group', id, unreadCount: n }); }
 function openFriends(tab) { friendTab = tab || friendTab; setView({ kind: 'friends' }); }
 
 // ---------- main area ----------
@@ -392,6 +409,10 @@ function renderMain() {
   $('#chatTitle').textContent = isFriends ? 'Friends' : title;
   $('#chatSub').textContent = isFriends ? 'Add friends, accept requests, or message them' : sub;
   const ha = $('#headerActions'); ha.innerHTML = '';
+  if (!isFriends) {
+    const sb = el('button', '', '🔎 Search'); sb.addEventListener('click', toggleSearchPanel); ha.appendChild(sb);
+    const pb = el('button', '', '📌 Pins'); pb.addEventListener('click', openPinned); ha.appendChild(pb);
+  }
   const otherUser = view.kind === 'dm' ? view.user : null;
   if (otherUser) {
     const b1 = el('button', '', '👤 Profile'); b1.addEventListener('click', () => openProfile(otherUser)); ha.appendChild(b1);
@@ -449,12 +470,15 @@ function renderMessages() {
     box.appendChild(e); return;
   }
   let lastDay = '', prev = null;
-  for (const m of msgs) {
+  const unreadFrom = view.unreadCount > 0 ? Math.max(0, msgs.length - view.unreadCount) : -1;
+  msgs.forEach((m, idx) => {
     const day = new Date(m.ts).toDateString();
     if (day !== lastDay) { lastDay = day; prev = null; const s = el('div', 'day-sep', new Date(m.ts).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' })); box.appendChild(s); }
+    if (idx === unreadFrom && idx > 0) box.appendChild(el('div', 'unread-div', '✦ NEW'));
     box.appendChild(messageNode(m, prev));
     prev = m;
-  }
+  });
+  view.unreadCount = 0;
   box.scrollTop = box.scrollHeight;
 }
 function renderMessagesAuthors() { /* display names resolve live on re-render; cheap full re-render only on profile change */ if (view.kind !== 'friends') renderMessages(); }
@@ -547,11 +571,12 @@ function handleSlashCommand(text) {
   const cmd = (sp === -1 ? body : body.slice(0, sp)).toLowerCase();
   const rest = sp === -1 ? '' : body.slice(sp).trim();
   if (cmd === 'help') {
-    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name · /purge 93 · /deleteaccount @user name · /ipban @user name (or /ipban 1.2.3.4) · /unbanip — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
+    toast('⌨️ Commands: /timeout @user name 43m · /untimeout @user name · /ban @user name · /unban @user name · /kick @user name · /purge 93 · /deleteaccount @user name · /audit · /ipban @user name (or /ipban 1.2.3.4) · /unbanip — durations: 90s, 43m, 1h, 1h30m, 2d. Mod commands are owner-only. Tip: paste a GIF/image link and it plays inline.');
     return true;
   }
-  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick', 'purge', 'deleteaccount', 'ipban', 'unbanip'].includes(cmd)) return false;
+  if (!['timeout', 'untimeout', 'ban', 'unban', 'kick', 'purge', 'deleteaccount', 'ipban', 'unbanip', 'audit'].includes(cmd)) return false;
   if (!me || !me.admin) { toast('Only the owner (Sho) can use mod commands. 🛡️', true); return true; }
+  if (cmd === 'audit') { openAudit(); return true; }
   if (cmd === 'purge') {
     const count = Math.floor(+rest);
     if (!rest || !Number.isFinite(count) || count < 1 || count > 500) { toast('Usage: /purge 93 — deletes the last 93 messages in this chat (1–500).', true); return true; }
@@ -600,11 +625,133 @@ function reactionPills(m) {
   }
   return box;
 }
-function sendReaction(m, emoji) {
-  const base = { type: 'toggleReaction', messageId: m.id, emoji };
+function sendScoped(type, extra) {
+  const base = { type, ...extra };
   if (view.kind === 'server') send({ ...base, scope: 'server', serverId: view.serverId, channelId: view.channelId });
   else if (view.kind === 'dm') send({ ...base, scope: 'dm', to: view.user });
   else if (view.kind === 'group') send({ ...base, scope: 'group', groupId: view.id });
+}
+function sendReaction(m, emoji) { sendScoped('toggleReaction', { messageId: m.id, emoji }); }
+function openReactionMenu(m, row) {
+  document.querySelectorAll('.react-menu').forEach(n => n.remove());
+  const menu = el('div', 'react-menu');
+  for (const emoji of ['❤️', '🔥', '😂', '😮', '👏', '🚀', '👀']) {
+    const b = el('button', '', emoji);
+    b.addEventListener('click', (e) => { e.stopPropagation(); menu.remove(); sendReaction(m, emoji); });
+    menu.appendChild(b);
+  }
+  row.appendChild(menu);
+  setTimeout(() => document.addEventListener('pointerdown', function onDoc(e) {
+    if (!menu.contains(e.target)) { menu.remove(); document.removeEventListener('pointerdown', onDoc); }
+  }), 0);
+}
+
+// ---------- replies, search, pins, audit (remake features) ----------
+function startReply(m) {
+  pendingReply = { id: m.id, from: m.from, text: (m.text || (m.image ? '[image]' : '')).slice(0, 140) };
+  showReplyBanner();
+  $('#msgInput').focus();
+}
+function showReplyBanner() {
+  const box = $('#replyBanner'); if (!box) return;
+  box.innerHTML = ''; box.hidden = !pendingReply;
+  if (!pendingReply) return;
+  const s = el('span', '', '↩ Replying to @' + pendingReply.from + ': ' + pendingReply.text);
+  box.appendChild(s);
+  const b = el('button', '', '✕ Cancel');
+  b.addEventListener('click', () => { pendingReply = null; showReplyBanner(); });
+  box.appendChild(b);
+}
+function highlightMessage(id) {
+  const node = document.querySelector(`[data-mid="${id}"]`);
+  if (!node) { toast('That message is not loaded here — it may be older than the loaded history.'); return; }
+  node.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  node.classList.remove('flash'); void node.offsetWidth; node.classList.add('flash');
+  setTimeout(() => node.classList.remove('flash'), 1800);
+}
+function allConversations() {
+  const out = [];
+  for (const s of servers) for (const ch of s.channels || []) out.push({ label: '#' + ch.name + ' · ' + s.name, messages: s.history?.[ch.id] || [], go: () => openChannel(s.id, ch.id) });
+  for (const g of groups) out.push({ label: g.name, messages: g.messages || [], go: () => openGroup(g.id) });
+  for (const [lower, arr] of Object.entries(dms)) { const p = profiles.get(lower); out.push({ label: 'DM · ' + (p ? (p.displayName || p.username) : lower), messages: arr, go: () => openDM(p ? p.username : lower) }); }
+  return out;
+}
+function toggleSearchPanel(force) {
+  const p = $('#searchPanel'); if (!p) return;
+  p.hidden = typeof force === 'boolean' ? force : !p.hidden;
+  if (!p.hidden) { renderSearchResults($('#msgSearchInput').value || ''); setTimeout(() => $('#msgSearchInput').focus(), 30); }
+}
+function renderSearchResults(q) {
+  const box = $('#msgSearchResults'); if (!box) return;
+  box.innerHTML = '';
+  const query = escLower(q || '').trim();
+  if (!query) { box.appendChild(el('p', 'hint', 'Type to search every server, DM and group you can see.')); return; }
+  let count = 0;
+  for (const conv of allConversations()) {
+    for (const m of conv.messages) {
+      if (!escLower(m.text || '').includes(query) && !escLower(m.from).includes(query)) continue;
+      count++;
+      if (count > 40) break;
+      const b = el('button', 'search-item');
+      const meta = el('div', 's-meta', displayName(m.from) + ' · ' + fmtTime(m.ts) + ' · ' + conv.label);
+      const txt = el('div', 's-text', (m.text || '[image]').slice(0, 180));
+      b.appendChild(meta); b.appendChild(txt);
+      b.addEventListener('click', () => { toggleSearchPanel(true); conv.go(); setTimeout(() => highlightMessage(m.id), 120); });
+      box.appendChild(b);
+    }
+    if (count > 40) break;
+  }
+  if (!count) box.appendChild(el('p', 'hint', 'No messages match “' + q + '”.'));
+}
+function openPinned() {
+  if (view.kind === 'friends' || view.kind === 'home') return toast('Open a chat first — pins live inside conversations.', true);
+  renderPinned();
+  $('#pinnedModal').hidden = false;
+}
+function renderPinned() {
+  const box = $('#pinnedList'); if (!box) return;
+  box.innerHTML = '';
+  const pinned = currentMessages().filter(m => m.pinned);
+  if (!pinned.length) { box.appendChild(el('p', 'hint', 'Nothing pinned here yet. Hover a message and hit 📌 to pin it for everyone in this chat.')); return; }
+  for (const m of pinned) {
+    const b = el('button', 'pinned-item');
+    b.appendChild(el('div', 's-meta', displayName(m.from) + ' · ' + fmtTime(m.ts) + ' · 📌'));
+    b.appendChild(el('div', 's-text', (m.text || '[image]').slice(0, 220)));
+    b.addEventListener('click', () => { $('#pinnedModal').hidden = true; highlightMessage(m.id); });
+    box.appendChild(b);
+  }
+}
+function openAudit() {
+  if (!me || !me.admin) return toast('Audit log is owner-only. 🛡️', true);
+  renderAudit();
+  $('#auditModal').hidden = false;
+}
+function renderAudit() {
+  const box = $('#auditList'); if (!box) return;
+  box.innerHTML = '';
+  const rows = modState.audit || [];
+  if (!rows.length) { box.appendChild(el('p', 'hint', 'No mod actions recorded yet. Bans, timeouts, purges, IP bans and deletions will appear here.')); return; }
+  for (const a of rows) {
+    const row = el('div', 'audit-row');
+    row.appendChild(el('time', '', new Date(a.ts).toLocaleString()));
+    row.appendChild(el('span', 'a-act', a.action));
+    row.appendChild(el('span', '', a.actor + ' → ' + (a.target || '') + (a.detail ? ' · ' + a.detail : '')));
+    box.appendChild(row);
+  }
+}
+let audioCtx = null;
+function blip() {
+  try {
+    audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'sine'; o.frequency.value = 660;
+    g.gain.setValueAtTime(0.0001, audioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.08, audioCtx.currentTime + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.16);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(); o.stop(audioCtx.currentTime + 0.18);
+  } catch {}
 }
 
 // ---------- Ctrl+K quick switcher ----------
@@ -719,11 +866,28 @@ function messageNode(m, prev) {
   author.addEventListener('click', () => openProfile(m.from));
   meta.appendChild(author);
   meta.appendChild(el('time', '', fmtTime(m.ts)));
+  if (m.pinned) meta.appendChild(el('span', 'pin-indicator', '📌 Pinned'));
   const reactBtn = el('button', 'react-btn', '❤️');
-  reactBtn.title = 'React ❤️';
-  reactBtn.addEventListener('click', () => sendReaction(m, '❤️'));
+  reactBtn.title = 'React';
+  reactBtn.addEventListener('click', (e) => { e.stopPropagation(); openReactionMenu(m, row); });
   meta.appendChild(reactBtn);
+  const replyBtn = el('button', 'reply-btn', '↩');
+  replyBtn.title = 'Reply to this message';
+  replyBtn.addEventListener('click', () => startReply(m));
+  meta.appendChild(replyBtn);
+  const pinBtn = el('button', 'pin-btn', '📌');
+  pinBtn.title = m.pinned ? 'Unpin this message' : 'Pin this message';
+  pinBtn.addEventListener('click', () => sendScoped('togglePin', { messageId: m.id }));
+  meta.appendChild(pinBtn);
   body.appendChild(meta);
+  if (m.replyTo) {
+    const q = el('button', 'quote-block');
+    const qa = el('b', '', '@' + m.replyTo.from + ' ');
+    q.appendChild(qa);
+    q.appendChild(document.createTextNode((m.replyTo.text || '[image]').slice(0, 140)));
+    q.addEventListener('click', () => highlightMessage(m.replyTo.id));
+    body.appendChild(q);
+  }
   const imgUrl = m.image || extractImageUrl(m.text);
   if (m.text && m.text.trim() !== imgUrl) body.appendChild(el('div', 'text', m.text));
   if (imgUrl) {
@@ -754,6 +918,7 @@ function appendMessage(m) {
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 160;
   const arr = currentMessages();
   const prev = arr.length > 1 && arr[arr.length - 1].id === m.id ? arr[arr.length - 2] : null;
+  if (me && escLower(m.from) !== escLower(me.username) && localStorage.getItem('ember_sound') === '1') blip();
   box.appendChild(messageNode(m, prev));
   if (nearBottom) box.scrollTop = box.scrollHeight;
 }
@@ -772,6 +937,28 @@ function openProfile(username) {
   body.appendChild(el('div', 'profile-name', p.displayName || username));
   body.appendChild(el('div', 'profile-username', '@' + username + ' • ' + statusLabel(p)));
   if (p.bio) { const box = el('div', 'profile-box'); box.appendChild(el('h4', '', 'About me')); box.appendChild(el('div', 'profile-bio', p.bio)); body.appendChild(box); }
+  if (p.customStatus) body.appendChild(el('div', 'custom-status-line', p.customStatus));
+  {
+    const mutualFriends = (p.friends || []).filter(u => friendData.friends.some(f => escLower(f.username) === escLower(u)));
+    if (mutualFriends.length) {
+      const box = el('div', 'profile-box'); box.appendChild(el('h4', '', 'Mutual friends'));
+      const chips = el('div', 'mutual-chips');
+      for (const u of mutualFriends.slice(0, 12)) chips.appendChild(el('span', '', u));
+      box.appendChild(chips); body.appendChild(box);
+    }
+    const mutualServers = servers.filter(s => (s.members || []).some(x => escLower(x.username || x) === escLower(me.username)) && (s.members || []).some(x => escLower(x.username || x) === escLower(username)));
+    if (mutualServers.length) {
+      const box = el('div', 'profile-box'); box.appendChild(el('h4', '', 'Shared servers'));
+      const chips = el('div', 'mutual-chips');
+      for (const s of mutualServers.slice(0, 12)) chips.appendChild(el('span', '', (s.emoji || '🌐') + ' ' + s.name));
+      box.appendChild(chips); body.appendChild(box);
+    }
+    if (p.createdAt) {
+      const box = el('div', 'profile-box'); box.appendChild(el('h4', '', 'Member since'));
+      box.appendChild(el('div', '', new Date(p.createdAt).toLocaleDateString([], { year: 'numeric', month: 'long', day: 'numeric' })));
+      body.appendChild(box);
+    }
+  }
   const isMe = escLower(username) === escLower(me.username);
   const acts = el('div', 'profile-actions');
   if (!isMe) {
@@ -796,6 +983,8 @@ function openSettings() {
   $('#setUsername').value = me.username;
   $('#setStatus').value = me.status || 'online';
   $('#setBio').value = me.bio || '';
+  $('#setCustomStatus').value = me.customStatus || '';
+  const st = $('#soundToggle'); if (st) st.checked = localStorage.getItem('ember_sound') === '1';
   renderPickers(); renderPreview();
   $('#settingsModal').hidden = false;
 }
@@ -822,7 +1011,7 @@ function renderPickers() {
 }
 function renderPreview() {
   const wrap = $('#previewCard'); wrap.innerHTML = '';
-  const preview = { ...draftProfile, displayName: $('#setDisplayName').value || draftProfile.username, bio: $('#setBio').value, status: $('#setStatus').value };
+  const preview = { ...draftProfile, displayName: $('#setDisplayName').value || draftProfile.username, bio: $('#setBio').value, status: $('#setStatus').value, customStatus: $('#setCustomStatus').value };
   const old = profiles.get(escLower(me.username));
   profiles.set(escLower(me.username), preview);
   const card = el('div', 'profile-card');
@@ -832,6 +1021,7 @@ function renderPreview() {
   body.appendChild(row);
   body.appendChild(el('div', 'profile-name', preview.displayName));
   body.appendChild(el('div', 'profile-username', '@' + me.username));
+  if (preview.customStatus) body.appendChild(el('div', 'custom-status-line', preview.customStatus));
   if (preview.bio) { const box = el('div', 'profile-box'); box.appendChild(el('h4', '', 'About me')); box.appendChild(el('div', 'profile-bio', preview.bio)); body.appendChild(box); }
   card.appendChild(body); wrap.appendChild(card);
   if (old) profiles.set(escLower(me.username), old);
@@ -840,7 +1030,8 @@ function saveProfileFromSettings() {
   draftProfile.displayName = $('#setDisplayName').value.trim() || me.username;
   draftProfile.bio = $('#setBio').value.trim();
   draftProfile.status = $('#setStatus').value;
-  send({ type: 'setProfile', displayName: draftProfile.displayName, bio: draftProfile.bio, status: draftProfile.status, decoration: draftProfile.decoration, banner: draftProfile.banner, avatar: draftProfile.avatar });
+  draftProfile.customStatus = $('#setCustomStatus').value.trim();
+  send({ type: 'setProfile', displayName: draftProfile.displayName, bio: draftProfile.bio, status: draftProfile.status, customStatus: draftProfile.customStatus, decoration: draftProfile.decoration, banner: draftProfile.banner, avatar: draftProfile.avatar });
   toast('Profile saved!');
   closeOverlay('settingsModal');
 }
@@ -976,11 +1167,13 @@ $('#sendForm').addEventListener('submit', (e) => {
   if (!pendingImage && text.startsWith('/') && handleSlashCommand(text)) { inp.value = ''; inp.focus(); return; }
   const payload = { type: 'sendMessage', text };
   if (pendingImage) payload.image = pendingImage;
+  if (pendingReply) payload.replyTo = pendingReply;
   if (view.kind === 'server') send({ ...payload, scope: 'server', serverId: view.serverId, channelId: view.channelId });
   else if (view.kind === 'dm') send({ ...payload, scope: 'dm', to: view.user });
   else if (view.kind === 'group') send({ ...payload, scope: 'group', groupId: view.id });
   else return;
   pendingImage = null; showAttachPreview();
+  pendingReply = null; showReplyBanner();
   const f = $('#imageFile'); if (f) f.value = '';
   inp.value = ''; inp.focus();
 });
@@ -1011,6 +1204,20 @@ $('#gifSearch').addEventListener('input', (e) => {
 });
 // (no mod panel — moderation is done with chat slash commands, see handleSlashCommand)
 $('#msgInput').addEventListener('input', maybeSendTyping);
+$('#msgSearchInput').addEventListener('input', (e) => renderSearchResults(e.target.value));
+$('#messages').addEventListener('scroll', () => {
+  const b = $('#messages');
+  $('#jumpBtn').hidden = (b.scrollHeight - b.scrollTop - b.clientHeight) < 260;
+}, { passive: true });
+$('#jumpBtn').addEventListener('click', () => {
+  const b = $('#messages');
+  b.scrollTo({ top: b.scrollHeight, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+});
+$('#setCustomStatus').addEventListener('input', renderPreview);
+$('#soundToggle').addEventListener('change', (e) => {
+  localStorage.setItem('ember_sound', e.target.checked ? '1' : '0');
+  if (e.target.checked) blip();
+});
 $('#emojiBtn').addEventListener('click', () => {
   const p = $('#emojiPicker'); p.hidden = !p.hidden;
   if (!p.hidden && !p.children.length) for (const em of EMOJIS) { const b = el('button', '', em); b.addEventListener('click', () => { $('#msgInput').value += em; $('#msgInput').focus(); }); p.appendChild(b); }
@@ -1060,6 +1267,7 @@ document.querySelectorAll('[data-close]').forEach(b => b.addEventListener('click
 document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', (e) => { if (e.target === o) o.hidden = true; }));
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  if (e.key === '?' && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || '')) { e.preventDefault(); $('#shortcutsModal').hidden = false; }
   if (e.key === 'Escape') document.querySelectorAll('.overlay').forEach(o => o.hidden = true);
 });
 $('#paletteInput').addEventListener('input', (e) => renderPalette(e.target.value));
@@ -1068,6 +1276,60 @@ $('#paletteInput').addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowUp') { e.preventDefault(); setPaletteIndex(paletteIndex - 1); }
   else if (e.key === 'Enter') { e.preventDefault(); activatePalette(); }
 });
+
+// ---------- animated canvas starfield (galaxy theme; pauses when hidden / reduced-motion) ----------
+(function initStarfield() {
+  const cv = $('#starCanvas'); if (!cv) return;
+  const ctx = cv.getContext('2d');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let W = 0, H = 0, stars = [], shoots = [], raf = null, tx = 0, ty = 0, px = 0, py = 0, lastShoot = 0;
+  const COLORS = ['#ffffff', '#c4b5fd', '#a5f3fc', '#f9a8d4', '#fde68a'];
+  function resize() {
+    const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+    W = innerWidth; H = innerHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const n = W < 700 ? 80 : 140;
+    stars = Array.from({ length: n }, () => ({ x: Math.random() * W, y: Math.random() * H, r: Math.random() * 1.5 + .3, depth: Math.random() * .85 + .15, tw: Math.random() * 6.28, sp: Math.random() * .02 + .004, c: COLORS[(Math.random() * COLORS.length) | 0] }));
+  }
+  function draw(now) {
+    ctx.clearRect(0, 0, W, H);
+    px += (tx - px) * .045; py += (ty - py) * .045;
+    for (const s of stars) {
+      s.y += s.sp * s.depth * 3; s.tw += .02;
+      if (s.y > H + 2) { s.y = -2; s.x = Math.random() * W; }
+      const a = .35 + .55 * Math.abs(Math.sin(s.tw));
+      ctx.globalAlpha = a;
+      ctx.fillStyle = s.c;
+      ctx.beginPath();
+      ctx.arc(s.x + px * s.depth * 14, s.y + py * s.depth * 14, s.r, 0, 6.283);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    if (now - lastShoot > 7000 && Math.random() < .004) {
+      shoots.push({ x: W * (.65 + Math.random() * .3), y: H * Math.random() * .3, vx: -(5 + Math.random() * 4), vy: 2.5 + Math.random() * 1.5, life: 1 });
+      lastShoot = now;
+    }
+    shoots = shoots.filter(sh => sh.life > 0);
+    for (const sh of shoots) {
+      sh.x += sh.vx; sh.y += sh.vy; sh.life -= .016;
+      const grad = ctx.createLinearGradient(sh.x, sh.y, sh.x - sh.vx * 14, sh.y - sh.vy * 14);
+      grad.addColorStop(0, 'rgba(255,255,255,' + Math.max(0, sh.life) + ')');
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.strokeStyle = grad; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(sh.x, sh.y); ctx.lineTo(sh.x - sh.vx * 14, sh.y - sh.vy * 14); ctx.stroke();
+    }
+  }
+  function loop(now) {
+    if (document.documentElement.dataset.theme === 'galaxy' && !document.hidden) draw(now || 0);
+    raf = requestAnimationFrame(loop);
+  }
+  resize();
+  addEventListener('resize', resize);
+  addEventListener('pointermove', (e) => { tx = e.clientX / innerWidth - .5; ty = e.clientY / innerHeight - .5; }, { passive: true });
+  if (reduced) { draw(0); }
+  else { raf = requestAnimationFrame(loop); }
+})();
 
 // restore last username for convenience + stay logged in with the saved session token
 const savedName = localStorage.getItem('ember_username');

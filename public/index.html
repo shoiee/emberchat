@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<div id="bgFx" aria-hidden="true"><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="shooting-star"></span></div>
+<div id="bgFx" aria-hidden="true"><canvas id="starCanvas"></canvas><span class="blob b1"></span><span class="blob b2"></span><span class="blob b3"></span><span class="shooting-star"></span></div>
 
 <!-- LOGIN -->
 <div id="login">
@@ -102,8 +102,14 @@
     </div>
 
     <div id="chatView">
+      <div id="searchPanel" hidden>
+        <input id="msgSearchInput" placeholder="Search all your messages… (try a name or word)" autocomplete="off">
+        <div id="msgSearchResults"></div>
+      </div>
       <div id="messages" role="log" aria-live="polite"></div>
+      <button id="jumpBtn" hidden>↓ Newest</button>
       <div id="typingBar"></div>
+      <div id="replyBanner" hidden></div>
       <div id="attachPreview" hidden></div>
       <form id="sendForm">
         <button type="button" id="emojiBtn" title="Emoji">😀</button>
@@ -147,6 +153,8 @@
         <select id="setStatus"><option value="online">🟢 Online</option><option value="idle">🌙 Idle</option><option value="dnd">⛔ Do not disturb</option><option value="offline">⚫ Invisible</option></select>
         <label>Bio</label>
         <input id="setBio" maxlength="160" placeholder="Tell people about you…" autocomplete="off">
+        <label>Custom status <span class="hint">(shown under your name everywhere)</span></label>
+        <input id="setCustomStatus" maxlength="48" placeholder="🚀 exploring the void" autocomplete="off">
         <label>Profile picture</label>
         <div class="row">
           <input type="file" id="avatarFile" accept="image/*" hidden>
@@ -165,6 +173,7 @@
         <label>New password (6+ characters)</label>
         <input id="newPwInput" type="password" autocomplete="new-password">
         <div class="row" style="margin-top:10px"><button type="button" id="changePwBtn">🔐 Change password</button></div>
+        <div class="row" style="margin-top:12px"><label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-size:14px"><input type="checkbox" id="soundToggle" style="width:auto"> 🔊 Message sounds <span class="hint">(off by default)</span></label></div>
         <h3 style="margin-top:22px;color:var(--red)">Danger zone</h3>
         <p class="hint">Deleting your account permanently removes your profile, friends, and your messages. This cannot be undone.</p>
         <div class="row" style="margin-top:8px"><button type="button" id="deleteAccountBtn" class="danger-btn">🗑 Delete my account</button></div>
@@ -231,6 +240,39 @@
     <input id="paletteInput" placeholder="Jump to a server, channel, chat or friend…" autocomplete="off">
     <div id="paletteResults"></div>
     <p class="hint" style="margin:10px 2px 0">↑↓ to choose · Enter to go · Esc to close</p>
+  </div>
+</div>
+
+<!-- PINNED MESSAGES -->
+<div id="pinnedModal" class="overlay" hidden>
+  <div class="modal wide">
+    <button class="close-x" data-close="pinnedModal">✕</button>
+    <h2>📌 Pinned in this chat</h2>
+    <div id="pinnedList"></div>
+  </div>
+</div>
+
+<!-- MOD AUDIT LOG (owner only) -->
+<div id="auditModal" class="overlay" hidden>
+  <div class="modal wide">
+    <button class="close-x" data-close="auditModal">✕</button>
+    <h2>🛡️ Mod audit log</h2>
+    <p class="hint">Recent owner actions across EmberChat, newest first.</p>
+    <div id="auditList"></div>
+  </div>
+</div>
+
+<!-- KEYBOARD SHORTCUTS -->
+<div id="shortcutsModal" class="overlay" hidden>
+  <div class="modal">
+    <button class="close-x" data-close="shortcutsModal">✕</button>
+    <h2>⌨️ Shortcuts</h2>
+    <p><b>Ctrl+K</b> — jump to a server, channel, chat or friend</p>
+    <p><b>?</b> — this shortcuts list</p>
+    <p><b>Esc</b> — close any popup</p>
+    <p><b>Enter</b> — send message · **Shift+Enter** in the palette chooses the highlighted result</p>
+    <p><b>/help</b> in chat — mod commands (owner) &amp; tips</p>
+    <p class="hint">Hover a message for ❤️ react, ↩ reply, 📌 pin and 🗑 delete actions.</p>
   </div>
 </div>
 
